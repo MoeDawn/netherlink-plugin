@@ -2,6 +2,17 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
+## v0.1.3
+
+NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
+
+### 修复
+
+- **「展示手上的物品」可以连点刷屏**。菜单按钮可以无限次点击，
+  而展示是**全服广播** —— 一直点就一直刷全服公屏。
+  现在与传送共用同一个冷却（`menu-teleport-cooldown`，默认 3 秒），
+  点太快会提示「展示太频繁，请稍候。」。
+
 ## v0.1.2
 
 NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
@@ -30,10 +41,6 @@ NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上�
 
 ### 修复
 
-- **「展示手上的物品」可以连点刷屏**。菜单按钮可以无限次点击，
-  而展示是**全服广播** —— 一直点就一直刷全服公屏。
-  现在与传送共用同一个冷却（`menu-teleport-cooldown`，默认 3 秒），
-  点太快会提示「展示太频繁，请稍候。」。
 - **改物品会把原有附魔、名字、说明全清掉**。`modify` 步骤原先是
   `buildItem(原物品 id, 原数量, 你要设的组件)` —— **整体替换**，
   于是「给手上这把剑改名」会把剑的锋利 V 与 lore 一起抹掉。
