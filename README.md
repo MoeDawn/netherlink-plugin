@@ -124,7 +124,7 @@ cd netherlink-plugin
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-plugin-0.1.2.jar`
+产物：`build/libs/netherlink-plugin-0.1.3.jar`
 
 ---
 

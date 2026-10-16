@@ -815,7 +815,11 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         //    （用户 2026-07-11 要求）；没有就照旧吃 legacy 文本（向后兼容，
         //    推群那条模板、以及别的 `bot_reply` 发送方都不带 parts）。
         if (data.has("parts")) {
-            renderParts(data.getAsJsonArray("parts"));
+            // 🔴 `player` 是**被服务的玩家名**（2026-10-16 加）：播报里的槽位
+            //    条目（如 `modify_item` 的 `⌜旧剑⌝`）只有槽位名，本端得知道
+            //    是谁的槽位才能把那件**真实物品**读出来造 hover。
+            String who = data.has("player") ? data.get("player").getAsString() : "";
+            renderParts(data.getAsJsonArray("parts"), who);
             return;
         }
         if (line.isEmpty()) {
@@ -835,8 +839,10 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      *   悬停所见与物品栏里一致（组件一并带上，与确认卡同一口径）
      *   ⚠️ `show_item.count` 上限 99，超了**整条消息发不出去** ⇒ 夹到 99
      */
-    private void renderParts(com.google.gson.JsonArray parts) {
+    private void renderParts(com.google.gson.JsonArray parts, String who) {
         net.kyori.adventure.text.Component out = net.kyori.adventure.text.Component.empty();
+        // 玩家名 → Player（读槽位要用）。拿不到就退化成纯文本（老行为）。
+        Player owner = (who == null || who.isEmpty()) ? null : getServer().getPlayerExact(who);
         for (com.google.gson.JsonElement pe : parts) {
             if (!pe.isJsonObject()) {
                 continue;
@@ -851,8 +857,32 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                     //    （播报模板的 `done_items_from` 指到了 `pay` 之类的参数）。
                     //    这时本端**不知道**它是哪件物品，只能当纯文本渲染。
                     //    不加这一支会 NPE ⇒ 整条播报发不出去（静默）。
+                    //    ⚠️ 2026-10-16 补：帧里带了 `player` 且条目带 `slot` 时，
+                    //    去读那格**真实物品** —— 那样 `modify_item` 的
+                    //    `⌜旧剑⌝` 既能拿到真名字，也能挂上真实 hover。
                     if (!it.has("id")) {
-                        String only = it.has("name") ? it.get("name").getAsString() : "?";
+                        org.bukkit.inventory.ItemStack real = null;
+                        if (owner != null && it.has("slot")) {
+                            try {
+                                real = readSlot(owner, it.get("slot").getAsString());
+                            } catch (Exception e) {
+                                real = null;
+                            }
+                        }
+                        String only = it.has("name") && !it.get("name").getAsString().isEmpty()
+                                ? it.get("name").getAsString() : "?";
+                        if (real != null && !real.getType().isAir()) {
+                            String realName = itemDisplayName(real);
+                            if (!realName.isEmpty()) {
+                                only = realName;
+                            }
+                            real.setAmount(Math.max(1, Math.min(n0, 99)));
+                            out = out.append(net.kyori.adventure.text.Component.text(
+                                            "⌜" + only + "⌝ ×" + n0,
+                                            net.kyori.adventure.text.format.NamedTextColor.AQUA)
+                                    .hoverEvent(real.asHoverEvent()));
+                            continue;
+                        }
                         out = out.append(net.kyori.adventure.text.Component.text(
                                 "⌜" + only + "⌝ ×" + n0,
                                 net.kyori.adventure.text.format.NamedTextColor.AQUA));
@@ -880,6 +910,14 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         continue;
                     }
                     show.setAmount(Math.max(1, Math.min(n, 99)));
+                    // 🔴 名字再回落一道（2026-10-16）：AstrBot 没给 name 且物品
+                    //    没改过名时用**物品的本地化名**，别在公屏上打英文 ID。
+                    {
+                        String nicer = itemDisplayName(show);
+                        if (!nicer.isEmpty()) {
+                            name = nicer;
+                        }
+                    }
                     out = out.append(net.kyori.adventure.text.Component.text(
                                     "⌜" + name + "⌝ ×" + n,
                                     net.kyori.adventure.text.format.NamedTextColor.AQUA)
@@ -1229,6 +1267,96 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      * —— 内容长短不一，制表符会撑破排版。
      */
     /**
+     * 从 `ItemStack` 上取一个**给人看的中文名**，取不到返回空串。
+     *
+     * 优先级（2026-10-16 加的回落链的最后一环）：
+     *   ① `custom_name` 组件（玩家/插件改过的名字）
+     *   ② **物品类型的本地化名**（`translationKey`，如「钻石剑」）——
+     *      这样**没改过名的普通物品也不会显示 `minecraft:diamond_sword`**
+     *
+     * 🔴 不能用 `getType().getKey().getKey()`：那给的是 `diamond_sword`，
+     *    正是用户要消灭的英文 ID。
+     */
+    private String itemDisplayName(org.bukkit.inventory.ItemStack stack) {
+        if (stack == null || stack.getType().isAir()) {
+            return "";
+        }
+        try {
+            if (stack.hasData(io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME)) {
+                String cn = PLAIN.serialize(stack.getData(
+                        io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME));
+                if (cn != null && !cn.isEmpty()) {
+                    return cn;
+                }
+            }
+            return PLAIN.serialize(net.kyori.adventure.text.Component
+                    .translatable(stack.getType().translationKey()));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 只取物品的 `custom_name`（没有就空串）—— 它是回落链里**独立的一层**。 */
+    private String itemCustomName(org.bukkit.inventory.ItemStack stack) {
+        if (stack == null || stack.getType().isAir()) {
+            return "";
+        }
+        try {
+            if (!stack.hasData(io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME)) {
+                return "";
+            }
+            String cn = PLAIN.serialize(stack.getData(
+                    io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME));
+            return cn == null ? "" : cn;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /**
+     * 卡片上一个物品条目的显示名（回落链）。
+     *
+     * ① frame 里的 `name`（AstrBot 已解析过 display_name / fallback_display_name）
+     * ② 物品自己的 `custom_name`（它才是「这件东西叫什么」的真源）
+     * ③ frame 里的 `fallback_display_name`（本端读不到物品时 AI 给的中文兜底）
+     * ④ 物品类型的本地化名（MC 自己算，如「钻石剑」）
+     * ⑤ 原始 id（最后兜底）
+     *
+     * ⚠️ 顺序是用户 2026-10-16 定的：**有 custom_name 就用 custom_name**，
+     *    没有才用 AI 给的兜底名。
+     */
+    private String cardItemName(JsonObject it, org.bukkit.inventory.ItemStack stack,
+                                String id) {
+        // ① 物品自己的 custom_name —— **最高优先**：用户规格「有 custom_name
+        //    就用 custom_name，没有才用 fallback_display_name」。
+        //    ⚠️ 排在 AI 给的 `name` **之前**：改过名的剑该显示真名「龙鳞」，
+        //    而不是 AI 随口给的「钻石剑」。
+        String cn = itemCustomName(stack);
+        if (!cn.isEmpty()) {
+            return cn;
+        }
+        // ② AI 给的名字（`display_name`，给**新物品**起的名字）
+        String nm = it.has("name") && !it.get("name").getAsString().isEmpty()
+                ? it.get("name").getAsString() : "";
+        if (!nm.isEmpty()) {
+            return nm;
+        }
+        // ③ AI 给的兜底中文名
+        String fb = it.has("fallback_display_name")
+                && !it.get("fallback_display_name").getAsString().isEmpty()
+                ? it.get("fallback_display_name").getAsString() : "";
+        if (!fb.isEmpty()) {
+            return fb;
+        }
+        // ④ 本地化名（保证不出现 minecraft:xxx）
+        String real = itemDisplayName(stack);
+        if (!real.isEmpty()) {
+            return real;
+        }
+        return id;
+    }
+
+    /**
      * 卡片上要显示的那件物品 —— **带完整组件**，供 `asHoverEvent()` 造 hover。
      *
      * 取值优先级：
@@ -1358,13 +1486,14 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         //    （物品由本端按槽位去读），这时拿 `name` 当显示兜底。
                         String id = it.has("id") ? it.get("id").getAsString() : "";
                         int n = it.has("count") ? it.get("count").getAsInt() : 1;
-                        String disp = it.has("name") && !it.get("name").getAsString().isEmpty()
-                                ? it.get("name").getAsString() : id;
+                        org.bukkit.inventory.ItemStack show =
+                                cardItemStack(player, line, it, id, n, slotCache);
+                        // 名字回落链（2026-10-16）：有 custom_name 就用它，
+                        // 没有才用 AI 给的兜底名，再没有就用物品的本地化名。
+                        String disp = cardItemName(it, show, id);
                         net.kyori.adventure.text.Component chunk =
                                 net.kyori.adventure.text.Component.text("[" + disp + "]",
                                         net.kyori.adventure.text.format.NamedTextColor.AQUA);
-                        org.bukkit.inventory.ItemStack show =
-                                cardItemStack(player, line, it, id, n, slotCache);
                         chunk = chunk.hoverEvent(show.asHoverEvent());
                         if (!it.has("count")) {
                             n = Math.max(1, Math.min(show.getAmount(), 99));
