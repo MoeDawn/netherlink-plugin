@@ -1561,6 +1561,13 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                             if (!(audience instanceof Player)) {
                                 return;
                             }
+                            // 🔴 **点击到达日志**（2026-10-17 诊断）：
+                            //    玩家报「拿着物品时卡片点不动、放下能点」。
+                            //    有这一行就能分清两种完全不同的原因：
+                            //      · 复现时**没有**这一行 ⇒ 点击包没到服务端（客户端问题）
+                            //      · 有这一行但业务没跑 ⇒ 回调没绑定/被丢（服务端问题）
+                            getLogger().info("NetherLink: 收到卡片点击 | 玩家="
+                                    + ((org.bukkit.entity.Player) audience).getName());
                             Bukkit.getGlobalRegionScheduler().execute(this, action);
                         },
                         opts -> opts
@@ -2053,7 +2060,18 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         if (proto == null) {
             return out;
         }
+        // 🔴 **跳过手持格**（2026-10-17）：`weapon.mainhand` 与 `hotbar.<选中格>`
+        //    在原版里是**同一格**（PlayerEquipment.java:21 —— MAINHAND 直接读
+        //    `inventory.getSelectedItem()`）。不跳的话，玩家手里只有**一把**斧子，
+        //    本函数会返回 `hotbar.3` + `weapon.mainhand` 两条 ⇒ 触发「你有 2 件，
+        //    要交哪一件？」的歧义分支 —— AI 就会反问玩家「是哪一把」。
+        //    ⚠️ 与 `listingSlots`（inspect 枚举去重，2026-10-14）同一口径：
+        //       手持格只以 `weapon.mainhand` 出现一次。
+        int held = player.getInventory().getHeldItemSlot();
         for (int i = 0; i < 36; i++) {
+            if (i == held) {
+                continue;   // 交给下面的 equipment 分支报 weapon.mainhand
+            }
             org.bukkit.inventory.ItemStack it = player.getInventory().getItem(i);
             if (it != null && it.getType() == proto.getType()) {
                 out.add(i <= 8 ? "hotbar." + i : "inventory." + i);
