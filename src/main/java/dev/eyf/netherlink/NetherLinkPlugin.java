@@ -960,13 +960,22 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         }
         java.util.List<String> slots = new java.util.ArrayList<>(listingSlots(p));
         if (!wantSlot.isEmpty()) {
-            if (!allSlots().contains(wantSlot)) {
-                reportInspect(id, "槽位 " + wantSlot + " 不认识。可用："
-                        + String.join(" / ", allSlots()));
-                return;
+            if ("inventory".equals(wantSlot)) {
+                // 🔴 **整包别名**（2026-10-19）：AI 想查整个主背包时写 `inventory`，
+                //    原先会被判「槽位不认识」，它只好反复换写法。
+                //    ⚠️ 只含主背包 9~35 —— 不含快捷栏、装备、副手；
+                //       要「身上全部」就不给 slot。
+                slots.removeIf(sl -> !sl.startsWith("inventory."));
+            } else {
+                if (!allSlots().contains(wantSlot)) {
+                    reportInspect(id, "槽位 " + wantSlot + " 不认识。可用："
+                            + String.join(" / ", allSlots())
+                            + "（另可用 inventory 表示整个主背包）");
+                    return;
+                }
+                slots.clear();
+                slots.add(wantSlot);
             }
-            slots.clear();
-            slots.add(wantSlot);
         }
         java.util.List<String> lines = new java.util.ArrayList<>();
         for (String slot : slots) {
