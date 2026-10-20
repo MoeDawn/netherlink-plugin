@@ -1263,6 +1263,15 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     private final java.util.Map<Integer, Pending> pendingActions =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    /**
+     * 最近进入执行路径的 token → 时间戳（epoch millis）。
+     *
+     * 只用于区分「已经处理过」与「过期被清理」两种点不到条目的情况；
+     * 5 分钟后由 `pruneExpiredPending` 清掉（连点窗口远小于它）。
+     */
+    private final java.util.Map<Integer, Long> usedActions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private void handleActionOffer(JsonObject data) {
         final int token = data.has("token") ? data.get("token").getAsInt() : 0;
         final String playerName = data.has("player") ? data.get("player").getAsString() : "";
@@ -1340,6 +1349,8 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     private void pruneExpiredPending() {
         long now = System.currentTimeMillis();
         pendingActions.entrySet().removeIf(e -> now > e.getValue().deadline);
+        // 已处理 token 只留 5 分钟：连点窗口远小于它，再久也没人会点
+        usedActions.entrySet().removeIf(e -> now - e.getValue() > 5L * 60L * 1000L);
     }
 
     /**
@@ -1925,12 +1936,16 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     private void runSteps(Player player, int token, boolean confirmed) {
         Pending pending = pendingActions.remove(token);
         if (pending == null) {
-            // 🔴 过期清理会先把条目删掉，而卡片本身还能点。这里必须回一句，
-            //    否则玩家点过期卡就是「什么都没发生」（点过一次再点也走这里）。
-            String msg = "确认已失效，请重新发起。本次没有扣任何东西。";
+            // 🔴 这里**只私聊、绝不回报 AstrBot**：token 已经从 map 里消失，
+            //    没有消费方能正确接它；而且同一 token 的 true/false 两条异步
+            //    回执没有顺序保证，false 抢先到达会让 AstrBot 按失败处理 ——
+            //    「物品已给、好感不扣」。不发就消除了这个竞态。
+            //    两种来源：成功执行后连点第二次 / 过期被清理后第一次点。
+            String msg = usedActions.containsKey(token)
+                    ? "这条确认已经处理过了。"
+                    : "确认已失效，请重新发起。本次没有扣任何东西。";
             player.sendMessage(net.kyori.adventure.text.Component.text(
                     msg, net.kyori.adventure.text.format.NamedTextColor.RED));
-            reportActionResult(token, player.getName(), false, msg);
             return;
         }
         String rawSteps = pending.steps;
@@ -1944,6 +1959,8 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             reportActionResult(token, player.getName(), false, msg);
             return;
         }
+        // 记下 token 已进入执行：连点第二次时给「已经处理过了」，不再重复执行
+        usedActions.put(token, System.currentTimeMillis());
         try {
             // ⓪ **复核发卡时的快照**：玩家可能在「看到卡」与「点确认」之间
             //    把那一格的物品换掉/拿走。换货后仍按卡片执行 = 扣错东西，
