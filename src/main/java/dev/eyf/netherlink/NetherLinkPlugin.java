@@ -793,6 +793,8 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 //    （它没有 26.3 的训练数据，那正是坑 13 要消灭的事）。
                 //    ⚠️ 结果**不给玩家看**：AI 拿到后自己组织回话。
                 case "inspect" -> handleInspect(data);
+                // 发卡前的快照：读槽位真实物品 + 试造物品（玩家还没看到卡）。
+                case "item_snapshot" -> handleItemSnapshot(data);
                 default -> {
                     // hello 应答/未知类型忽略
                 }
@@ -1226,17 +1228,31 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     // ------------------------------------------------------------------
 
     /**
-     * 一次待确认的卡片：token → steps（取消时用不着，但留着便于排查）。
+     * 一个待确认的动作：steps 原文 + **发卡时**读到的槽位快照。
      *
-     * 🔴 **必须并发安全**： 在 WS 异步线程（ 由
-     *     调，而它跑在  里），
-     *     在**主线程**（点击回调 / ）。
-     *    2026-10-11 评审发现这里是普通  ⇒ 并发改结构，
-     *    症状是**玩家点了确认什么都没发生、也不报错**（条目丢了）。
-     *    ⚠️ 同项目的  一直是 ，
-     *    这里是漏网的那一个。
+     * 🔴 快照里的 ItemStack 必须 `clone()`：`readSlot` 返回的是玩家背包里
+     *    那个 ItemStack 的引用，玩家一改物品，引用内容会跟着变 —— 快照就
+     *    失去意义了。点击时用快照与当前物品比对，防止「发卡后换货再确认」。
      */
-    private final java.util.Map<Integer, String> pendingActions =
+    private static final class Pending {
+        final String steps;
+        final java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot;
+
+        Pending(String steps,
+                java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot) {
+            this.steps = steps;
+            this.snapshot = snapshot;
+        }
+    }
+
+    /**
+     * 待确认的卡片：token → Pending。
+     *
+     * 🔴 **必须并发安全**：`put` 在 WS 异步线程，`remove` 在**主线程**
+     *    （点击回调 / 取消按钮）。2026-10-11 评审发现这里是普通 Map ⇒
+     *    并发改结构，症状是**玩家点了确认什么都没发生、也不报错**（条目丢了）。
+     */
+    private final java.util.Map<Integer, Pending> pendingActions =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     private void handleActionOffer(JsonObject data) {
@@ -1250,7 +1266,6 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             return;
         }
         // steps 存成字符串，回调里再解析 —— 闭包只捕获不可变值
-        pendingActions.put(token, steps.toString());
         Bukkit.getGlobalRegionScheduler().execute(this, () -> {
             Player p = Bukkit.getPlayerExact(playerName);
             if (p == null) {
@@ -1258,8 +1273,252 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 reportActionResult(token, playerName, false, "玩家不在线");
                 return;
             }
+            // 发卡前的槽位快照（**必须在主线程读**）。
+            // 只存 steps 里点名的槽位：take（check / clear）与 keep（modify）。
+            java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot =
+                    new java.util.LinkedHashMap<>();
+            for (com.google.gson.JsonElement se : steps) {
+                JsonObject st = se.getAsJsonObject();
+                if (!st.has("slot")) {
+                    continue;
+                }
+                String slot = st.get("slot").getAsString();
+                if (snapshot.containsKey(slot)) {
+                    continue;
+                }
+                org.bukkit.inventory.ItemStack it = readSlot(p, slot);
+                if (it != null) {
+                    // 🔴 clone：readSlot 给的是背包里那个实例的引用
+                    snapshot.put(slot, it.clone());
+                }
+            }
+            pendingActions.put(token, new Pending(steps.toString(), snapshot));
             sendConfirmCard(p, token, card);
         });
+    }
+
+    /**
+     * 发卡前的快照：读槽位真实物品 + 试造物品。
+     * 任一失败都如实回报，让 AstrBot 把原因回给 LLM（玩家还没看到卡）。
+     *
+     * 🔴 **整个读取循环在主线程**：`readSlot` / `createItemStack` 都碰
+     *    玩家背包与注册表，WS 线程直接读是未定义行为。
+     */
+    private void handleItemSnapshot(JsonObject data) {
+        String id = data.has("id") ? data.get("id").getAsString() : "";
+        String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        JsonObject out = new JsonObject();
+        out.addProperty("type", "item_snapshot_result");
+        out.addProperty("id", id);
+        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
+            Player p = Bukkit.getPlayerExact(playerName);
+            if (p == null) {
+                out.addProperty("online", false);
+                out.add("slots", new com.google.gson.JsonArray());
+                out.add("builds", new com.google.gson.JsonArray());
+                report(out);
+                return;
+            }
+            out.addProperty("online", true);
+            com.google.gson.JsonArray slots = new com.google.gson.JsonArray();
+            com.google.gson.JsonArray reqSlots = data.has("slots")
+                    ? data.getAsJsonArray("slots") : new com.google.gson.JsonArray();
+            for (com.google.gson.JsonElement se : reqSlots) {
+                String slot = se.getAsJsonObject().get("slot").getAsString();
+                JsonObject e = new JsonObject();
+                e.addProperty("slot", slot);
+                org.bukkit.inventory.ItemStack it = readSlot(p, slot);
+                if (it == null || it.getType().isAir()) {
+                    e.addProperty("ok", false);
+                    e.addProperty("error", "那一格是空的");
+                } else {
+                    e.addProperty("ok", true);
+                    e.addProperty("id", it.getType().getKey().toString());
+                    e.addProperty("count", it.getAmount());
+                    e.addProperty("components", componentsSnbt(it));
+                }
+                slots.add(e);
+            }
+            out.add("slots", slots);
+            com.google.gson.JsonArray builds = new com.google.gson.JsonArray();
+            com.google.gson.JsonArray reqBuilds = data.has("builds")
+                    ? data.getAsJsonArray("builds") : new com.google.gson.JsonArray();
+            for (com.google.gson.JsonElement be : reqBuilds) {
+                JsonObject b = be.getAsJsonObject();
+                String key = b.get("key").getAsString();
+                String comps = b.has("components") && !b.get("components").isJsonNull()
+                        ? b.get("components").getAsString() : "";
+                JsonObject e = new JsonObject();
+                e.addProperty("key", key);
+                String err;
+                if (key.startsWith("merge:")) {
+                    String slot = key.substring(6);
+                    org.bukkit.inventory.ItemStack cur = readSlot(p, slot);
+                    err = cur == null || cur.getType().isAir()
+                            ? "那一格是空的：" + slot
+                            : (buildMergedItem(cur, comps) == null
+                               ? "组件写法有问题，服务器造不出来" : null);
+                } else {
+                    err = buildItem(b.get("id").getAsString(), 1, comps) == null
+                          ? "物品写法有问题，服务器造不出来" : null;
+                }
+                e.addProperty("ok", err == null);
+                if (err != null) {
+                    e.addProperty("error", err);
+                }
+                builds.add(e);
+            }
+            out.add("builds", builds);
+            report(out);
+        });
+    }
+
+    /**
+     * 把**显式组件**（`isDataOverridden` 为真）序列化成 SNBT 串，供 AstrBot
+     * 在卡片上回显「这一格到底是什么」。
+     *
+     * 🔴 不能用 `getItemFactory().serialize()`：它会把物品类型自带的默认值
+     *    （`max_stack_size`、`damage:0` 之类）一起带出来 —— 玩家会以为那件
+     *    装备「被改过」。这里只遍历 `getDataTypes()` 里真正 overridden 的项。
+     *
+     * ⚠️ 只做**展示**用，不保证能原样喂回 `createItemStack`。
+     *    遇到不认识的组件值类型（Paper 有几十种组件值接口，逐个映射不可靠）
+     *    ⇒ **整串返回空串**：快照仍然有效，只是卡片少一段 hint。
+     *    宁可少一段，也不拼半截/错误的组件串给 LLM 抄。
+     */
+    private String componentsSnbt(org.bukkit.inventory.ItemStack it) {
+        if (it == null || it.getType().isAir()) {
+            return "";
+        }
+        try {
+            StringBuilder sb = new StringBuilder("{");
+            for (io.papermc.paper.datacomponent.DataComponentType type
+                    : it.getDataTypes()) {
+                if (!it.isDataOverridden(type)) {
+                    continue;
+                }
+                String value =
+                        type instanceof io.papermc.paper.datacomponent.DataComponentType.NonValued
+                        ? "{}" : snbtValue(componentValue(it, type));
+                if (value == null) {
+                    return "";
+                }
+                if (sb.length() > 1) {
+                    sb.append(',');
+                }
+                sb.append(type.getKey().getKey()).append(':').append(value);
+            }
+            return sb.append('}').toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** `getData` 的泛型擦除绕过：调用方已确认 `type` 不是 NonValued。 */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static Object componentValue(
+            org.bukkit.inventory.ItemStack it,
+            io.papermc.paper.datacomponent.DataComponentType type) {
+        return it.getData((io.papermc.paper.datacomponent.DataComponentType.Valued) type);
+    }
+
+    /**
+     * 一个组件值 → SNBT 字面量；认不出来返回 null（调用方据此把整串作废）。
+     *
+     * 覆盖常见值类型：
+     *   Component（custom_name 等）→ JSON（SNBT 接受双引号字符串/对象）
+     *   ItemLore / ItemEnchantments / CustomModelData 有专用映射
+     *   数字 / 布尔 / 字符串 / Keyed / Color / List / Map 递归
+     */
+    private String snbtValue(Object v) {
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof net.kyori.adventure.text.Component c) {
+            return net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
+                    .gson().serialize(c);
+        }
+        if (v instanceof Boolean || v instanceof Byte || v instanceof Short
+                || v instanceof Integer || v instanceof Long) {
+            return v.toString();
+        }
+        if (v instanceof Float f) {
+            return Float.isFinite(f) ? v + "f" : null;
+        }
+        if (v instanceof Double d) {
+            return Double.isFinite(d) ? v + "d" : null;
+        }
+        if (v instanceof String s) {
+            return snbtString(s);
+        }
+        if (v instanceof org.bukkit.Keyed k) {
+            return snbtString(k.getKey().toString());
+        }
+        if (v instanceof org.bukkit.Color c) {
+            return String.valueOf(c.asRGB());
+        }
+        if (v instanceof io.papermc.paper.datacomponent.item.ItemLore lore) {
+            return snbtList(lore.lines());
+        }
+        if (v instanceof io.papermc.paper.datacomponent.item.ItemEnchantments en) {
+            String levels = snbtMap(en.enchantments());
+            return levels == null ? null : "{levels:" + levels + "}";
+        }
+        if (v instanceof io.papermc.paper.datacomponent.item.CustomModelData cmd) {
+            String floats = snbtList(cmd.floats());
+            String flags = snbtList(cmd.flags());
+            String strings = snbtList(cmd.strings());
+            String colors = snbtList(cmd.colors());
+            if (floats == null || flags == null || strings == null || colors == null) {
+                return null;
+            }
+            return "{floats:" + floats + ",flags:" + flags
+                    + ",strings:" + strings + ",colors:" + colors + "}";
+        }
+        if (v instanceof java.util.Collection<?> col) {
+            return snbtList(col);
+        }
+        if (v instanceof java.util.Map<?, ?> map) {
+            return snbtMap(map);
+        }
+        return null;
+    }
+
+    private String snbtList(java.util.Collection<?> col) {
+        StringBuilder sb = new StringBuilder("[");
+        for (Object o : col) {
+            String s = snbtValue(o);
+            if (s == null) {
+                return null;
+            }
+            if (sb.length() > 1) {
+                sb.append(',');
+            }
+            sb.append(s);
+        }
+        return sb.append(']').toString();
+    }
+
+    private String snbtMap(java.util.Map<?, ?> map) {
+        StringBuilder sb = new StringBuilder("{");
+        for (java.util.Map.Entry<?, ?> e : map.entrySet()) {
+            String k = e.getKey() instanceof org.bukkit.Keyed keyed
+                    ? snbtString(keyed.getKey().toString())
+                    : snbtString(String.valueOf(e.getKey()));
+            String v = snbtValue(e.getValue());
+            if (k == null || v == null) {
+                return null;
+            }
+            if (sb.length() > 1) {
+                sb.append(',');
+            }
+            sb.append(k).append(':').append(v);
+        }
+        return sb.append('}').toString();
+    }
+
+    private static String snbtString(String s) {
+        return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'";
     }
 
     /** 分隔线（16 个 ━）。 */
@@ -1596,11 +1855,38 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      *    **会把 2 个全清掉** —— 所以「够不够」必须先问清，否则会「扣了一半」。
      */
     private void runSteps(Player player, int token, boolean confirmed) {
-        String rawSteps = pendingActions.remove(token);
+        Pending pending = pendingActions.remove(token);
+        String rawSteps = pending == null ? null : pending.steps;
         if (rawSteps == null) {
             return;   // 已经处理过
         }
         try {
+            // ⓪ **复核发卡时的快照**：玩家可能在「看到卡」与「点确认」之间
+            //    把那一格的物品换掉/拿走。换货后仍按卡片执行 = 扣错东西，
+            //    所以这里先逐槽比对，任一不符就整体拒绝、一个都不动。
+            for (java.util.Map.Entry<String, org.bukkit.inventory.ItemStack> e
+                    : pending.snapshot.entrySet()) {
+                String slot = e.getKey();
+                org.bukkit.inventory.ItemStack now = readSlot(player, slot);
+                if (now == null || now.getType().isAir()
+                        || e.getValue() == null
+                        || !now.isSimilar(e.getValue())) {
+                    String msg = "物品已变动（槽位 " + slot
+                            + "），请重新下单。本次没有扣任何东西。";
+                    player.sendMessage(net.kyori.adventure.text.Component.text(
+                            msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    reportActionResult(token, player.getName(), false, msg);
+                    return;
+                }
+                int need = needForSlot(rawSteps, slot);
+                if (now.getAmount() < need) {
+                    String msg = "槽位 " + slot + " 上的数量不够了，请重新下单。";
+                    player.sendMessage(net.kyori.adventure.text.Component.text(
+                            msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    reportActionResult(token, player.getName(), false, msg);
+                    return;
+                }
+            }
             com.google.gson.JsonArray steps = com.google.gson.JsonParser
                     .parseString(rawSteps).getAsJsonArray();
             // ① **预校验**：把所有会失败的东西先干跑一遍，任一不过就整体中止。
@@ -1694,6 +1980,31 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             getLogger().warning("NetherLink: 执行 steps 失败（" + player.getName() + "）: " + e);
             reportActionResult(token, player.getName(), false, "执行异常：" + e.getMessage());
         }
+    }
+
+    /**
+     * 该槽位在 steps 里要求的最少数量：找它的 `check` 步取 `count`；
+     * 没有 `check`（keep / modify 只要求那一格非空）按 1 算。
+     *
+     * 解析失败也返回 1：复核只是**额外**的下界保护，真正的错误留给预校验报。
+     */
+    private int needForSlot(String rawSteps, String slot) {
+        try {
+            com.google.gson.JsonArray steps = com.google.gson.JsonParser
+                    .parseString(rawSteps).getAsJsonArray();
+            for (com.google.gson.JsonElement se : steps) {
+                JsonObject st = se.getAsJsonObject();
+                if ("check".equals(st.has("op") ? st.get("op").getAsString() : "")
+                        && st.has("slot")
+                        && slot.equals(st.get("slot").getAsString())
+                        && st.has("count")) {
+                    return st.get("count").getAsInt();
+                }
+            }
+        } catch (Exception e) {
+            // 见 javadoc：宁可按 1，也不在这里阻断
+        }
+        return 1;
     }
 
     /** 步骤里的组件串（缺了给空串）。 */
