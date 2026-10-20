@@ -1924,10 +1924,16 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      */
     private void runSteps(Player player, int token, boolean confirmed) {
         Pending pending = pendingActions.remove(token);
-        String rawSteps = pending == null ? null : pending.steps;
-        if (rawSteps == null) {
-            return;   // 已经处理过
+        if (pending == null) {
+            // 🔴 过期清理会先把条目删掉，而卡片本身还能点。这里必须回一句，
+            //    否则玩家点过期卡就是「什么都没发生」（点过一次再点也走这里）。
+            String msg = "确认已失效，请重新发起。本次没有扣任何东西。";
+            player.sendMessage(net.kyori.adventure.text.Component.text(
+                    msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+            reportActionResult(token, player.getName(), false, msg);
+            return;
         }
+        String rawSteps = pending.steps;
         // 🔴 **过期检查**：卡片点击回调的 lifetime 是 1 小时，而 AstrBot 的
         //    action_confirm_ttl 默认只有 120 秒。AstrBot 认不出 token 时不会
         //    结算好感 —— 这里若还照做，就是「物品照给、好感不扣」。
