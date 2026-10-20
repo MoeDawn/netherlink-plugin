@@ -111,6 +111,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             enableMenuTrigger(online);
         }
         startMenuPolling();
+        // 过期清理：确认卡点不点都不能让 steps + ItemStack 克隆永久驻留。
+        Bukkit.getAsyncScheduler().runAtFixedRate(this, t -> pruneExpiredPending(),
+                60, 60, java.util.concurrent.TimeUnit.SECONDS);
         getLogger().info("NetherLink MC 端已启用，目标 AstrBot: " + host + ":" + port);
     }
 
@@ -1237,19 +1240,24 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     private static final class Pending {
         final String steps;
         final java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot;
+        /** epoch millis；过期后点击一律拒绝，并由定时任务清出内存。 */
+        final long deadline;
 
         Pending(String steps,
-                java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot) {
+                java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot,
+                long deadline) {
             this.steps = steps;
             this.snapshot = snapshot;
+            this.deadline = deadline;
         }
     }
 
     /**
      * 待确认的卡片：token → Pending。
      *
-     * 🔴 **必须并发安全**：`put` 在 WS 异步线程，`remove` 在**主线程**
-     *    （点击回调 / 取消按钮）。2026-10-11 评审发现这里是普通 Map ⇒
+     * 🔴 **必须并发安全**：`put` / `remove` 在**主线程**（全局调度器 /
+     *    点击回调 / 取消按钮），定时过期清理在**异步线程**，发卡前还会在
+     *    WS 线程顺手懒清理。2026-10-11 评审发现这里是普通 Map ⇒
      *    并发改结构，症状是**玩家点了确认什么都没发生、也不报错**（条目丢了）。
      */
     private final java.util.Map<Integer, Pending> pendingActions =
@@ -1265,6 +1273,29 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             getLogger().warning("NetherLink: action_offer 缺 token 或 player，忽略");
             return;
         }
+        // TTL 由 AstrBot 的 action_offer 携带（缺省 120 秒），与它自己的
+        // `_pending_actions` 同口径。过期后点击一律拒绝 —— 否则 AstrBot
+        // 已经认不出 token（不扣好感），MC 却照给东西 = 白嫖。
+        long ttl = 120L;
+        try {
+            if (data.has("ttl_seconds")) {
+                // AstrBot 的 TTL 是 float（JSON 里是 `120.0`）—— 必须按
+                // double 读：Gson 对 `120.0` 调 getAsLong 会抛 NumberFormat。
+                double sec = data.get("ttl_seconds").getAsDouble();
+                if (Double.isFinite(sec)) {
+                    // 上限 7 天：防止畸形大数把 deadline 算溢出
+                    ttl = Math.max(1L, Math.min((long) Math.ceil(sec),
+                            7L * 24L * 3600L));
+                }
+            }
+        } catch (Exception e) {
+            ttl = 120L;
+        }
+        // 少 1 秒：保证 MC 先过期，不留「AstrBot 已认不出 token、MC 还能执行」的窗口
+        final long deadline = System.currentTimeMillis()
+                + Math.max(1_000L, ttl * 1_000L - 1_000L);
+        // 顺手清掉过期没人点的，别让队列无限涨
+        pruneExpiredPending();
         // steps 存成字符串，回调里再解析 —— 闭包只捕获不可变值
         Bukkit.getGlobalRegionScheduler().execute(this, () -> {
             Player p = Bukkit.getPlayerExact(playerName);
@@ -1287,14 +1318,28 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                     continue;
                 }
                 org.bukkit.inventory.ItemStack it = readSlot(p, slot);
-                if (it != null) {
-                    // 🔴 clone：readSlot 给的是背包里那个实例的引用
-                    snapshot.put(slot, it.clone());
-                }
+                // 🔴 clone：readSlot 给的是背包里那个实例的引用。
+                // 🔴 空槽也存一条 null —— 否则点击复核遍历不到它，玩家在
+                //    发卡后往空格里放东西就不会被判「已变动」。
+                snapshot.put(slot,
+                        it == null || it.getType().isAir() ? null : it.clone());
             }
-            pendingActions.put(token, new Pending(steps.toString(), snapshot));
+            pendingActions.put(token,
+                    new Pending(steps.toString(), snapshot, deadline));
             sendConfirmCard(p, token, card);
         });
+    }
+
+    /**
+     * 丢掉已过期、没人点的 Pending。
+     *
+     * 定时任务每分钟扫一次；`handleActionOffer` 发新卡前也顺手扫一次。
+     * 扫描只负责**释放** steps + ItemStack 克隆 —— 点击时的拒绝由
+     * `runSteps` 单独查 deadline，两者缺一不可。
+     */
+    private void pruneExpiredPending() {
+        long now = System.currentTimeMillis();
+        pendingActions.entrySet().removeIf(e -> now > e.getValue().deadline);
     }
 
     /**
@@ -1305,72 +1350,95 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      *    玩家背包与注册表，WS 线程直接读是未定义行为。
      */
     private void handleItemSnapshot(JsonObject data) {
-        String id = data.has("id") ? data.get("id").getAsString() : "";
-        String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        final String id = data.has("id") ? data.get("id").getAsString() : "";
+        final String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        // 🔴 兜底必须包在**调度任务内部**：畸形请求（`slots:null`、条目缺 key）
+        //    的异常发生在全局调度线程，`onWsMessage` 的 catch 接不住 —— 不自己
+        //    回一条带 error 的回执，AstrBot 只能干等 8 秒超时。
+        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
+            JsonObject out;
+            try {
+                out = buildSnapshotResult(data, id, playerName);
+            } catch (Throwable t) {
+                getLogger().warning("NetherLink: 处理 item_snapshot 失败（"
+                        + playerName + "）: " + t);
+                out = new JsonObject();
+                out.addProperty("type", "item_snapshot_result");
+                out.addProperty("id", id);
+                out.addProperty("online", true);
+                out.addProperty("error", "快照处理失败："
+                        + (t.getMessage() == null
+                           ? t.getClass().getSimpleName() : t.getMessage()));
+                out.add("slots", new com.google.gson.JsonArray());
+                out.add("builds", new com.google.gson.JsonArray());
+            }
+            report(out);
+        });
+    }
+
+    /** 在主线程构造 `item_snapshot_result`；畸形数据抛出的异常由调度任务兜底。 */
+    private JsonObject buildSnapshotResult(JsonObject data, String id, String playerName) {
         JsonObject out = new JsonObject();
         out.addProperty("type", "item_snapshot_result");
         out.addProperty("id", id);
-        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
-            Player p = Bukkit.getPlayerExact(playerName);
-            if (p == null) {
-                out.addProperty("online", false);
-                out.add("slots", new com.google.gson.JsonArray());
-                out.add("builds", new com.google.gson.JsonArray());
-                report(out);
-                return;
+        Player p = Bukkit.getPlayerExact(playerName);
+        if (p == null) {
+            out.addProperty("online", false);
+            out.add("slots", new com.google.gson.JsonArray());
+            out.add("builds", new com.google.gson.JsonArray());
+            return out;
+        }
+        out.addProperty("online", true);
+        com.google.gson.JsonArray slots = new com.google.gson.JsonArray();
+        com.google.gson.JsonArray reqSlots = data.has("slots")
+                ? data.getAsJsonArray("slots") : new com.google.gson.JsonArray();
+        for (com.google.gson.JsonElement se : reqSlots) {
+            String slot = se.getAsJsonObject().get("slot").getAsString();
+            JsonObject e = new JsonObject();
+            e.addProperty("slot", slot);
+            org.bukkit.inventory.ItemStack it = readSlot(p, slot);
+            boolean present = it != null && !it.getType().isAir();
+            e.addProperty("ok", present);
+            if (!present) {
+                e.addProperty("error", "那一格是空的");
+            } else {
+                e.addProperty("id", it.getType().getKey().toString());
+                e.addProperty("count", it.getAmount());
+                e.addProperty("components", componentsSnbt(it));
             }
-            out.addProperty("online", true);
-            com.google.gson.JsonArray slots = new com.google.gson.JsonArray();
-            com.google.gson.JsonArray reqSlots = data.has("slots")
-                    ? data.getAsJsonArray("slots") : new com.google.gson.JsonArray();
-            for (com.google.gson.JsonElement se : reqSlots) {
-                String slot = se.getAsJsonObject().get("slot").getAsString();
-                JsonObject e = new JsonObject();
-                e.addProperty("slot", slot);
-                org.bukkit.inventory.ItemStack it = readSlot(p, slot);
-                if (it == null || it.getType().isAir()) {
-                    e.addProperty("ok", false);
-                    e.addProperty("error", "那一格是空的");
-                } else {
-                    e.addProperty("ok", true);
-                    e.addProperty("id", it.getType().getKey().toString());
-                    e.addProperty("count", it.getAmount());
-                    e.addProperty("components", componentsSnbt(it));
-                }
-                slots.add(e);
+            slots.add(e);
+        }
+        out.add("slots", slots);
+        com.google.gson.JsonArray builds = new com.google.gson.JsonArray();
+        com.google.gson.JsonArray reqBuilds = data.has("builds")
+                ? data.getAsJsonArray("builds") : new com.google.gson.JsonArray();
+        for (com.google.gson.JsonElement be : reqBuilds) {
+            JsonObject b = be.getAsJsonObject();
+            String key = b.get("key").getAsString();
+            String comps = b.has("components") && !b.get("components").isJsonNull()
+                    ? b.get("components").getAsString() : "";
+            JsonObject e = new JsonObject();
+            e.addProperty("key", key);
+            String err;
+            if (key.startsWith("merge:")) {
+                String slot = key.substring(6);
+                org.bukkit.inventory.ItemStack cur = readSlot(p, slot);
+                err = cur == null || cur.getType().isAir()
+                        ? "那一格是空的：" + slot
+                        : (buildMergedItem(cur, comps) == null
+                           ? "组件写法有问题，服务器造不出来" : null);
+            } else {
+                err = buildItem(b.get("id").getAsString(), 1, comps) == null
+                      ? "物品写法有问题，服务器造不出来" : null;
             }
-            out.add("slots", slots);
-            com.google.gson.JsonArray builds = new com.google.gson.JsonArray();
-            com.google.gson.JsonArray reqBuilds = data.has("builds")
-                    ? data.getAsJsonArray("builds") : new com.google.gson.JsonArray();
-            for (com.google.gson.JsonElement be : reqBuilds) {
-                JsonObject b = be.getAsJsonObject();
-                String key = b.get("key").getAsString();
-                String comps = b.has("components") && !b.get("components").isJsonNull()
-                        ? b.get("components").getAsString() : "";
-                JsonObject e = new JsonObject();
-                e.addProperty("key", key);
-                String err;
-                if (key.startsWith("merge:")) {
-                    String slot = key.substring(6);
-                    org.bukkit.inventory.ItemStack cur = readSlot(p, slot);
-                    err = cur == null || cur.getType().isAir()
-                            ? "那一格是空的：" + slot
-                            : (buildMergedItem(cur, comps) == null
-                               ? "组件写法有问题，服务器造不出来" : null);
-                } else {
-                    err = buildItem(b.get("id").getAsString(), 1, comps) == null
-                          ? "物品写法有问题，服务器造不出来" : null;
-                }
-                e.addProperty("ok", err == null);
-                if (err != null) {
-                    e.addProperty("error", err);
-                }
-                builds.add(e);
+            e.addProperty("ok", err == null);
+            if (err != null) {
+                e.addProperty("error", err);
             }
-            out.add("builds", builds);
-            report(out);
-        });
+            builds.add(e);
+        }
+        out.add("builds", builds);
+        return out;
     }
 
     /**
@@ -1860,6 +1928,16 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         if (rawSteps == null) {
             return;   // 已经处理过
         }
+        // 🔴 **过期检查**：卡片点击回调的 lifetime 是 1 小时，而 AstrBot 的
+        //    action_confirm_ttl 默认只有 120 秒。AstrBot 认不出 token 时不会
+        //    结算好感 —— 这里若还照做，就是「物品照给、好感不扣」。
+        if (System.currentTimeMillis() > pending.deadline) {
+            String msg = "确认已过期，请重新发起。本次没有扣任何东西。";
+            player.sendMessage(net.kyori.adventure.text.Component.text(
+                    msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+            reportActionResult(token, player.getName(), false, msg);
+            return;
+        }
         try {
             // ⓪ **复核发卡时的快照**：玩家可能在「看到卡」与「点确认」之间
             //    把那一格的物品换掉/拿走。换货后仍按卡片执行 = 扣错东西，
@@ -1868,19 +1946,10 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                     : pending.snapshot.entrySet()) {
                 String slot = e.getKey();
                 org.bukkit.inventory.ItemStack now = readSlot(player, slot);
-                if (now == null || now.getType().isAir()
-                        || e.getValue() == null
-                        || !now.isSimilar(e.getValue())) {
-                    String msg = "物品已变动（槽位 " + slot
-                            + "），请重新下单。本次没有扣任何东西。";
-                    player.sendMessage(net.kyori.adventure.text.Component.text(
-                            msg, net.kyori.adventure.text.format.NamedTextColor.RED));
-                    reportActionResult(token, player.getName(), false, msg);
-                    return;
-                }
-                int need = needForSlot(rawSteps, slot);
-                if (now.getAmount() < need) {
-                    String msg = "槽位 " + slot + " 上的数量不够了，请重新下单。";
+                String problem = snapshotProblem(
+                        e.getValue(), now, needForSlot(rawSteps, slot));
+                if (problem != null) {
+                    String msg = "槽位 " + slot + "：" + problem;
                     player.sendMessage(net.kyori.adventure.text.Component.text(
                             msg, net.kyori.adventure.text.format.NamedTextColor.RED));
                     reportActionResult(token, player.getName(), false, msg);
@@ -2005,6 +2074,26 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             // 见 javadoc：宁可按 1，也不在这里阻断
         }
         return 1;
+    }
+
+    /**
+     * 点击复核的**判据**（静态、不依赖 `Player` —— 真机探针可以直接调）。
+     *
+     * @param snapshot 发卡时克隆下来的物品；**null = 发卡时那一格是空的**
+     * @param now      点击时那一格的物品
+     * @param need     至少要有多少（见 `needForSlot`）
+     * @return null = 通过；否则是给玩家看的原因
+     */
+    static String snapshotProblem(org.bukkit.inventory.ItemStack snapshot,
+                                  org.bukkit.inventory.ItemStack now, int need) {
+        if (snapshot == null || now == null || now.getType().isAir()
+                || !now.isSimilar(snapshot)) {
+            return "物品已变动，请重新下单。本次没有扣任何东西。";
+        }
+        if (now.getAmount() < need) {
+            return "数量不够了，请重新下单。";
+        }
+        return null;
     }
 
     /** 步骤里的组件串（缺了给空串）。 */
