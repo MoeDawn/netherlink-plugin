@@ -206,10 +206,7 @@ final class MenuFlow {
     /** 触发菜单：私聊主菜单（global region 线程）。 */
     void openMainMenu(Player player) {
         try {
-            player.sendMessage(Component.text()
-                    .append(Component.text(cfg.title, NamedTextColor.GOLD, TextDecoration.BOLD))
-                    .append(menuRule())
-                    .build());
+            player.sendMessage(menuHeader(cfg.title, NamedTextColor.GOLD));
             player.sendMessage(Component.text()
                     .append(Component.text(" "))
                     .append(menuButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA,
@@ -238,14 +235,16 @@ final class MenuFlow {
         }
     }
 
-    /** 主菜单最后一行：自己的好感（AstrBot 还没推来就直说）+ 隐藏 / 公开开关。 */
+    /** 主菜单最后一行：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）+ 隐藏 / 公开开关。 */
     private void sendKarmaLine(Player player) {
         Integer karma = plugin.karmaOf(player.getName());
         boolean hidden = hiddenKarma.contains(player.getUniqueId());
         player.sendMessage(Component.text()
                 .append(Component.text("  你的好感：", NamedTextColor.GRAY))
                 .append(karma == null
-                        ? Component.text("还没同步，连上 AstrBot 后会更新", NamedTextColor.DARK_GRAY)
+                        ? Component.text(plugin.connectedToAstrBot()
+                                ? "还没同步，连上 AstrBot 后会更新" : "未连接服务器无法查询",
+                                NamedTextColor.DARK_GRAY)
                         : Component.text(String.valueOf(karma), karmaColor(karma)))
                 .append(Component.text("   "))
                 .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", NamedTextColor.GRAY,
@@ -271,9 +270,23 @@ final class MenuFlow {
         openMainMenu(player);
     }
 
-    /** 分隔线（16 个 ✦，与标题同行）。 */
+    /**
+     * 表头一行：标题在正中，两边各一串 ✦（用户要求，2026-12-27：标题不许顶在最左边）。
+     * 两边星星一样多，标题长短只决定整行多长，不决定它偏不偏。
+     */
+    private static Component menuHeader(String title, NamedTextColor color) {
+        return Component.text()
+                .append(menuRule())
+                .append(Component.text(" "))
+                .append(Component.text(title, color, TextDecoration.BOLD))
+                .append(Component.text(" "))
+                .append(menuRule())
+                .build();
+    }
+
+    /** 表头两侧的星星（各 8 个，合起来仍是 16 个）。 */
     private static Component menuRule() {
-        return Component.text(" ✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦", NamedTextColor.DARK_GRAY);
+        return Component.text("✦✦✦✦✦✦✦✦", NamedTextColor.DARK_GRAY);
     }
 
     /** 带点击回调的按钮，悬停显示一段文字。 */
@@ -355,11 +368,8 @@ final class MenuFlow {
             int size = pageSize();
             int pages = pageCount(total, size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendMessage(Component.text()
-                    .append(Component.text(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
-                            NamedTextColor.AQUA, TextDecoration.BOLD))
-                    .append(menuRule())
-                    .build());
+            player.sendMessage(menuHeader(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
+                    NamedTextColor.AQUA));
             if (total == 0) {
                 player.sendMessage(Component.text("  当前没有其他在线玩家。", NamedTextColor.GRAY));
             } else {

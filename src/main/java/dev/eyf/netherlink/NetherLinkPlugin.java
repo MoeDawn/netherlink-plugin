@@ -992,12 +992,17 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         });
     }
 
-    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（菜单显示「还没同步」）。 */
+    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（连着时菜单显示「还没同步」，没连上显示「未连接服务器无法查询」）。 */
     Integer karmaOf(String playerName) {
         if (playerName == null || playerName.isEmpty()) {
             return null;
         }
         return karmaByName.get(playerName.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** 现在是否连着 AstrBot（菜单的好感一行用：没连上就说查不了，别让玩家白等「稍后更新」）。 */
+    boolean connectedToAstrBot() {
+        return wsClient != null && wsClient.isConnected();
     }
 
     private void handleKarmaUpdate(JsonObject data) {
