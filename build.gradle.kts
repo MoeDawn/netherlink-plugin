@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.eyf"
-version = "0.1.3"
+version = "0.1.4"
 
 java {
     // Paper 26.3 API 要求 JVM 25；toolchain 由 settings.gradle.kts 的 foojay 自动供给
@@ -25,6 +25,9 @@ dependencies {
 }
 
 tasks.processResources {
+    // expand 的参数不在 Gradle 的 up-to-date 检查里：只改版本号时这个任务会判 UP-TO-DATE，
+    // 新 jar 里装着上一版的 paper-plugin.yml（0.1.4 的 jar 曾写着 0.1.3）。显式声明成输入。
+    inputs.property("netherlinkVersion", project.version.toString())
     filesMatching("paper-plugin.yml") {
         expand("version" to project.version)
     }

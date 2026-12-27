@@ -45,54 +45,22 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     private final Gson gson = new Gson();
     private String serverName = "mc";
 
-    // 游戏内机器人唤醒词（与 AstrBot 侧配置一致，逗号分隔）
+    // 游戏内机器人唤醒词（逗号分隔）。以唤醒词开头的消息交给 AI
     private final java.util.List<String> wakePrefixes = new java.util.ArrayList<>();
 
-    // **确认卡**用的计分板 objective（本地菜单已改走点击回调，不用它）。
-    // 确认卡由 AstrBot 下发 tellraw，里面只能跑 0 权限的
-    // `trigger <它> set <token>`（click_event 里的指令以玩家身份解析，
-    // 只有 trigger 能过）。本插件轮询它、把 token 上报 AstrBot。
-    //
-    // ⚠️ **只服务 AstrBot 的确认卡**（要回传一个整数 token，塞不进点击回调）。
-    //    本地菜单**不用**它 —— 见下方菜单一节。
-    private String menuObjective = "netherlink_menu";
-
     // ---- 本地菜单（不经 AstrBot，全在 MC 端完成）----
-    // 菜单总开关。关掉后触发词不生效，那条话照常作为聊天上报。
-    private boolean menuEnable = true;
-
-    // 触发词（逗号分隔）。**整条消息**等于其中之一才触发 —— 与唤醒词的
-    // 「前缀匹配」语义不同，见 onChat 里的说明。
-    private final java.util.List<String> menuTriggers = new java.util.ArrayList<>();
-
-    private String menuTitle = "\u2726 \u83dc\u5355 \u2726";
-    private String menuItemTeleportPlayer = "\u4f20\u9001\u5230\u73a9\u5bb6";
-    private String menuItemTeleportDeath = "\u4f20\u9001\u6b7b\u4ea1\u70b9";
-    private String menuItemShowItem = "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1";
-
-    // 菜单动作冷却（秒）：传送与展示共用，防连点（展示是全服广播，连点会刷屏）。
-    // 0 = 无冷却。
-    private long menuTeleportCooldownSec = 3L;
-
-    // 玩家 UUID -> 上次传送的毫秒时间戳。只在主线程访问（点击回调里切了
-    // global region scheduler），所以不需要并发容器。
-    private final java.util.Map<java.util.UUID, Long> menuLastTeleport =
-            new java.util.HashMap<>();
-
-    // 确认卡轮询间隔（毫秒）。0 = 关闭轮询（关掉则确认卡点了没反应）。
-    // ⚠️ 只有**确认卡**走这条路；本地菜单走点击回调，不用轮询。
-    private long menuPollIntervalMs = 1000L;
-
-    // AstrBot 确认卡 token 的起点。计分板里小于它的值一律**不归本端处理**
-    // （本地菜单已经不用计分板了，见下方菜单一节）。
-    // ⚠️ **必须与 AstrBot 的 `actions.TOKEN_BASE` 相等** —— 守卫
-    //    `test_menu_code_space_does_not_collide_with_confirm_tokens` 钉着。
-    private static final int CONFIRM_TOKEN_BASE = 10000;
+    // 菜单本体在 MenuFlow：配置、冷却、点击回调都在那边，这里只留调用点。
+    // 来自 AstrBot 的确认卡同样走点击回调（见下方确认卡一节），不经过计分板。
+    private MenuFlow menuFlow;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
         loadSettings();
+
+        menuFlow = new MenuFlow(this);
+        menuFlow.load(getConfig());
+        menuFlow.loadData();          // 谁隐藏了自己的好感（menu-data.yml）
 
         String host = getConfig().getString("host", "127.0.0.1");
         int port = getConfig().getInt("port", 8765);
@@ -102,140 +70,17 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         wsClient.connect();
 
         Bukkit.getPluginManager().registerEvents(this, this);
-        // ⚠️ 下面这组**只服务 AstrBot 的确认卡**（要回传一个整数 token，
-        //    塞不进点击回调）。本地菜单走点击回调，不需要它们 —— 见下方菜单一节。
-        ensureMenuObjective();
-        // 解锁**当前已在线**的玩家：只在 onJoin 做的话，重载插件时已经在线的
-        // 人拿不到 trigger 权限（实测症状：点确认报「你尚无法触发这个记分项」）。
-        for (Player online : Bukkit.getOnlinePlayers()) {
-            enableMenuTrigger(online);
-        }
-        startMenuPolling();
         // 过期清理：确认卡点不点都不能让 steps + ItemStack 克隆永久驻留。
         Bukkit.getAsyncScheduler().runAtFixedRate(this, t -> pruneExpiredPending(),
                 60, 60, java.util.concurrent.TimeUnit.SECONDS);
         getLogger().info("NetherLink MC 端已启用，目标 AstrBot: " + host + ":" + port);
     }
 
-    /**
-     * 启动确认卡轮询（每秒读一次计分板）。`menu-poll-interval: 0` 可关掉。
-     *
-     * 🔴 **为什么确认卡不用点击回调**：回调的载荷是 SNBT，要塞进 tellraw 的
-     *    JSON 文本里，而确认卡是 **AstrBot 用 Python 拼的 JSON 字符串**下发的
-     *    —— 让它去生成 `custom` 点击的 SNBT 载荷得不偿失。计分板只需要一个
-     *    整数，是这里最省事也最稳的回传通道。
-     */
-    private void startMenuPolling() {
-        if (menuPollIntervalMs <= 0) {
-            getLogger().info("NetherLink: 确认卡轮询已关闭（menu-poll-interval=0）");
-            return;
-        }
-        // ⚠️ 读计分板必须回主线程；`runAtFixedRate` 的回调在异步线程。
-        Bukkit.getAsyncScheduler().runAtFixedRate(this, t ->
-                Bukkit.getGlobalRegionScheduler().execute(this, this::pollMenu),
-                menuPollIntervalMs, menuPollIntervalMs, java.util.concurrent.TimeUnit.MILLISECONDS);
-    }
-
-    /**
-     * 读计分板，把**确认卡**的点击上报 AstrBot。
-     *
-     * ⚠️ 小于 `CONFIRM_TOKEN_BASE` 的值一律**忽略**：那本该是旧版本地菜单的码，
-     *    现在菜单不走计分板了，但旧 jar 可能还在写 —— 上报上去只会让 AstrBot
-     *    收到它没发过的 token。
-     */
-    private void pollMenu() {
-        try {
-            var board = Bukkit.getScoreboardManager().getMainScoreboard();
-            var obj = board.getObjective(menuObjective);
-            if (obj == null) {
-                return;
-            }
-            for (Player p : Bukkit.getOnlinePlayers()) {
-                var score = obj.getScore(p.getName());
-                int v = score.getScore();
-                if (v <= 0) {
-                    continue;   // 0 = 空闲/取消
-                }
-                // ⚠️ **先归零再上报**：不这么做，WS 断线时这个值会留存，
-                //    等重连后又被当成一次「新的点击」重复上报（陈旧点击）。
-                score.setScore(0);
-                // 🔴 **用完必须重新解锁**：`/trigger` 每成功一次就把该分数
-                //    `lock()` 掉（反编译 `TriggerCommand.getScore()` 证实）。
-                //    只靠进服/启用时那一次 `enable` 的话，**第二张确认卡就点不动**，
-                //    症状就是「你尚无法触发这个记分项」（2026-10-11 真机暴露）。
-                //    ⚠️ 顺序要紧：先 setScore(0) 再 unlock —— `unlock()` 只改锁，
-                //    不会把刚清掉的值带回来。
-                score.setTriggerable(true);
-                if (v < CONFIRM_TOKEN_BASE) {
-                    continue;   // 旧版菜单码残留，不归本端管
-                }
-                JsonObject o = new JsonObject();
-                o.addProperty("type", "action_confirm");
-                o.addProperty("player", p.getName());
-                o.addProperty("token", v);
-                report(o);
-                getLogger().info("NetherLink: 收到确认点击 player=" + p.getName()
-                        + " token=" + v);
-            }
-        } catch (Exception e) {
-            // 轮询出问题**不能**刷屏：它每秒都跑。只在异常时记一条。
-            getLogger().warning("NetherLink: 确认卡轮询失败（忽略本次）: " + e);
-        }
-    }
-
-    /**
-     * 保证菜单那个 trigger 型 objective 存在（**只服务 AstrBot 的确认卡**）。
-     *
-     * ⚠️ **幂等**：重复建同名 objective 在原版指令里会报
-     * `An objective already exists by that name`（实测），所以先查再建。
-     */
-    private void ensureMenuObjective() {
-        try {
-            var board = Bukkit.getScoreboardManager().getMainScoreboard();
-            if (board.getObjective(menuObjective) == null) {
-                // ⚠️ 用取 `Component` 的那个重载 —— 取 `String` 的显示名版本
-                //    Paper 已标 `@Deprecated`（-Xlint:deprecation 会指出行号）。
-                board.registerNewObjective(menuObjective,
-                        org.bukkit.scoreboard.Criteria.TRIGGER,
-                        net.kyori.adventure.text.Component.text(menuObjective));
-                getLogger().info("NetherLink: 已创建菜单计分板 " + menuObjective);
-            }
-        } catch (Exception e) {
-            // 建不出来不该连累插件加载；但必须有日志（否则按钮点了没反应且无从查）
-            getLogger().warning("NetherLink: 创建菜单计分板失败（菜单/确认按钮将不可用）: " + e);
-        }
-    }
-
-    /**
-     * 解锁某个玩家的 trigger 权限。
-     *
-     * 为什么要在玩家进服时做：`/trigger` 的硬前提是「该分数已被解锁」
-     * （原版 `/scoreboard players enable`）。用 Java API 的
-     * `Score.setTriggerable(true)` 而不是发 `players enable` 指令 ——
-     * 后者会经我们的 command 通道产生一条 `command_result` 回执，
-     * 那条回执的去向无从预料（多余的噪声）。
-     *
-     * 🔴 **`/trigger` 用过之后会自锁**（反编译 `TriggerCommand.getScore()`：
-     *    成功路径末尾调 `ScoreAccess.lock()`）。所以「一次 enable 长期有效」
-     *    是**错的** —— 每次消费掉点击后都要在 `pollMenu` 里重新解锁。
-     */
-    private void enableMenuTrigger(Player player) {
-        try {
-            var board = Bukkit.getScoreboardManager().getMainScoreboard();
-            var obj = board.getObjective(menuObjective);
-            if (obj == null) {
-                return;
-            }
-            obj.getScore(player.getName()).setTriggerable(true);
-        } catch (Exception e) {
-            getLogger().warning("NetherLink: 解锁菜单计分板失败（" + player.getName()
-                    + " 的按钮将不可用）: " + e);
-        }
-    }
-
     @Override
     public void onDisable() {
-        menuLastTeleport.clear();
+        if (menuFlow != null) {
+            menuFlow.clear();
+        }
         if (wsClient != null) {
             wsClient.shutdown();
         }
@@ -244,24 +89,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
 
     private void loadSettings() {
         serverName = getConfig().getString("server-name", "mc");
-        // ⚠️ 必须与 AstrBot 侧的 mc_menu_objective 一致（确认按钮靠它回传 token）
-        menuObjective = getConfig().getString("menu-objective", "netherlink_menu");
-        menuEnable = getConfig().getBoolean("menu-enable", true);
-        menuTitle = getConfig().getString("menu-title", "\u2726 \u83dc\u5355 \u2726");
-        menuItemTeleportPlayer = getConfig().getString(
-                "menu-item-teleport-player", "\u4f20\u9001\u5230\u73a9\u5bb6");
-        menuItemTeleportDeath = getConfig().getString(
-                "menu-item-teleport-death", "\u4f20\u9001\u6b7b\u4ea1\u70b9");
-        menuItemShowItem = getConfig().getString(
-                "menu-item-show-item", "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1");
-        menuTeleportCooldownSec = getConfig().getLong("menu-teleport-cooldown", 3L);
-        menuPollIntervalMs = getConfig().getLong("menu-poll-interval", 1000L);
-        menuTriggers.clear();
-        for (String m : getConfig().getString("menu-triggers", "\u83dc\u5355,menu,\u30e1\u30cb\u30e5\u30fc").split(",")) {
-            if (!m.isBlank()) {
-                menuTriggers.add(m.strip());
-            }
-        }
+        // 本地菜单的 menu-* 键由 MenuFlow.load(getConfig()) 读
         wakePrefixes.clear();
         for (String p : getConfig().getString("wake-prefixes", "ai,助手").split(",")) {
             if (!p.isBlank()) {
@@ -280,6 +108,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # NetherLink MC 端配置
                         # AstrBot 插件监听的 WebSocket 地址
                         host: "127.0.0.1"
+                        # AstrBot 插件监听的 WebSocket 端口，对应 AstrBot 侧 ws_ports 里的一个
                         port: 8765
                         # 必须与 AstrBot 插件配置的 auth_token 一致
                         token: "change-me"
@@ -288,29 +117,29 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # AI 上下文里的服务器名统一由 AstrBot 插件的 ws_ports
                         # （冒号前那段）决定
                         server-name: "mc"
-                        # 游戏内机器人唤醒词（逗号分隔，与 AstrBot 侧 mc_wake_prefixes 一致）
+                        # 游戏内机器人唤醒词（逗号分隔）。以唤醒词开头的消息交给 AI
                         wake-prefixes: "ai,助手"
-                        # 菜单/确认按钮用的计分板 objective
-                        # 必须与 AstrBot 侧 mc_menu_objective 一致
-                        menu-objective: "netherlink_menu"
                         # ---- 本地菜单（不经 AstrBot，全在 MC 端完成）----
                         # 总开关。关掉后触发词不生效，那条话照常作为聊天上报
                         menu-enable: true
                         # 触发词（逗号分隔）。**整条消息**等于其中之一才触发
                         # （唤醒词是「前缀匹配」，两者语义不同）
+                        # 英文触发词不分大小写
                         menu-triggers: "\u83dc\u5355,menu,\u30e1\u30cb\u30e5\u30fc"
-                        # 菜单抬头与两个菜单项的名字
+                        # 菜单抬头与三个菜单项的名字
                         menu-title: "\u2726 \u83dc\u5355 \u2726"
                         menu-item-teleport-player: "\u4f20\u9001\u5230\u73a9\u5bb6"
-                        menu-item-teleport-death: "\u4f20\u9001\u6b7b\u4ea1\u70b9"
+                        menu-item-teleport-death: "\u4f20\u9001\u5230\u6b7b\u4ea1\u70b9"
                         # 第三项:把手上的物品展示给全服(带悬停详情)
                         menu-item-show-item: "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1"
                         # 菜单动作冷却（秒）：传送与「展示手上物品」共用。
                         # 展示是全服广播，连点会刷屏。0 = 无冷却
                         menu-teleport-cooldown: 3
-                        # 确认卡轮询间隔（毫秒）。0 = 关闭（关掉则确认卡点了没反应）
-                        # ⚠️ 只服务来自 AstrBot 的确认卡；本地菜单用点击回调
-                        menu-poll-interval: 1000
+                        # \u73a9\u5bb6\u5217\u8868\u6bcf\u9875\u51e0\u4eba\uff080 \u6216\u8d1f\u6570 = \u4e0d\u5206\u9875\uff09
+                        menu-player-page-size: 8
+                        # 第四项:把手上的物品整组送给在线的某个玩家(全服播报,对方不用确认)
+                        menu-gift-enable: true
+                        menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
                         """);
             } catch (Exception e) {
                 getLogger().warning("写入默认配置失败: " + e.getMessage());
@@ -339,9 +168,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         //    「菜单怎么做」这种正常聊天会被吃掉。
         // 必须排在唤醒词之前：两者可能配成同一个词，而整条相等更具体。
         // 触发后**就地消费，不上报** —— 这正是「菜单不经 LLM」的意义。
-        if (menuEnable && menuTriggers.contains(plain.strip())) {
+        if (menuFlow != null && menuFlow.isTrigger(plain)) {
             Player p = event.getPlayer();
-            Bukkit.getGlobalRegionScheduler().execute(this, () -> sendMainMenu(p));
+            Bukkit.getGlobalRegionScheduler().execute(this, () -> menuFlow.openMainMenu(p));
             return;
         }
 
@@ -365,363 +194,24 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
-        // 顺手解锁他的 trigger 权限（否则菜单/确认按钮点了没反应）
-        enableMenuTrigger(event.getPlayer());
         JsonObject o = new JsonObject();
         o.addProperty("type", "join");
         o.addProperty("player", event.getPlayer().getName());
         report(o);
+        // 问一声好感：本地菜单要显示（AstrBot 答一条 karma_update）
+        queryKarma(java.util.List.of(event.getPlayer().getName()));
     }
 
     // ------------------------------------------------------------------
-    // 本地菜单（全部在 MC 端完成，不经 AstrBot、不消耗好感）
-    //
-    // 🔴 **用 Paper 的点击回调（`ClickEvent.callback`），不用 `/trigger` 计分板**。
-    //    计分板那条路有两个死穴（2026-10-11 实机暴露，玩家截图里全看得见）：
-    //      · `/trigger` 会回显**自己的**成功/失败消息，玩家看得见且无法抑制
-    //        （`commands.trigger.set.success` = 「已触发[...]（数值已设为 N）」、
-    //         `commands.trigger.failed.unprimed` = 「你尚无法触发这个记分项」）
-    //      · `/trigger` 的硬前提是「该分数已被 `players enable` 解锁」，
-    //        而解锁只在 `onJoin` 做 ⇒ **更新插件时已经在线的玩家不会被解锁**
-    //    回调则由客户端直接回传一个自定义点击包（Paper 26.3 已实现：
-    //    `ServerboundCustomClickActionPacket` + `ClickCallbackProviderImpl`），
-    //    **无指令、无计分板、无回显、无需解锁**。
-    //
-    //    ⚠️ 来自 AstrBot 的**确认卡仍然走计分板** —— 那要回传一个整数 token，
-    //       塞不进点击回调。两条路互不相干，`menuObjective` 现在只服务确认卡。
+    // 本地菜单在 MenuFlow（不经 AstrBot、不消耗好感）；来自 AstrBot 的确认卡走点击回调。
     // ------------------------------------------------------------------
-
-    /** 在线的其他玩家（按名字排序）。 */
-    private java.util.List<Player> menuTargets(Player viewer) {
-        java.util.List<Player> list = new java.util.ArrayList<>();
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            if (!p.getUniqueId().equals(viewer.getUniqueId())) {
-                list.add(p);
-            }
-        }
-        list.sort(java.util.Comparator.comparing(Player::getName));
-        return list;
-    }
-
-    /**
-     * 一个可点击的菜单项。点了在主线程执行 `action`。
-     *
-     * ⚠️ **`hover` 两个主菜单项也必须给** —— 2026-10-11 实机暴露：只给玩家列表
-     * 的按钮加了悬浮说明，主菜单那两项没加，玩家悬浮上去什么都没有。
-     */
-    private net.kyori.adventure.text.Component menuButton(
-            String label, net.kyori.adventure.text.format.TextColor color,
-            net.kyori.adventure.text.Component hover,
-            java.util.function.Consumer<Player> action) {
-        return menuButton(label, color,
-                net.kyori.adventure.text.event.HoverEvent.showText(hover), action);
-    }
-
-    /**
-     * 同上，但悬停事件由调用方给 —— 玩家列表用 `showEntity`
-     * （悬停显示那个玩家实体，与物品栏里悬停玩家一致）。
-     */
-    private net.kyori.adventure.text.Component menuButton(
-            String label, net.kyori.adventure.text.format.TextColor color,
-            net.kyori.adventure.text.event.HoverEvent<?> hover,
-            java.util.function.Consumer<Player> action) {
-        return net.kyori.adventure.text.Component.text()
-                .append(net.kyori.adventure.text.Component.text("[ " + label + " ]")
-                        .decorate(net.kyori.adventure.text.format.TextDecoration.BOLD))
-                .color(color)
-                .hoverEvent(hover)
-                .clickEvent(net.kyori.adventure.text.event.ClickEvent.callback(
-                        (net.kyori.adventure.audience.Audience audience) -> {
-                            if (!(audience instanceof Player clicker)) {
-                                return;
-                            }
-                            // 回调不保证在主线程（Paper 从网络包处理时调）⇒ 切回去
-                            Bukkit.getGlobalRegionScheduler().execute(
-                                    this, () -> action.accept(clicker));
-                        },
-                        opts -> opts
-                                .uses(net.kyori.adventure.text.event.ClickCallback.UNLIMITED_USES)
-                                .lifetime(java.time.Duration.ofHours(1))))
-                .build();
-    }
-
-    /** 分隔线（16 个 ✦）。 */
-    private net.kyori.adventure.text.Component menuRule() {
-        return net.kyori.adventure.text.Component.text(
-                " ✦✦✦✦✦✦✦✦"
-                        + "✦✦✦✦✦✦✦✦",
-                net.kyori.adventure.text.format.NamedTextColor.DARK_GRAY);
-    }
-
-    /** 主菜单：私聊给玩家，两个按钮（都带悬浮说明）。 */
-    private void sendMainMenu(Player player) {
-        try {
-            player.sendMessage(net.kyori.adventure.text.Component.text()
-                    .append(net.kyori.adventure.text.Component.text(menuTitle,
-                            net.kyori.adventure.text.format.NamedTextColor.GOLD,
-                            net.kyori.adventure.text.format.TextDecoration.BOLD))
-                    .append(menuRule())
-                    .build());
-            player.sendMessage(net.kyori.adventure.text.Component.text()
-                    .append(net.kyori.adventure.text.Component.space())
-                    .append(menuButton(menuItemTeleportPlayer,
-                            net.kyori.adventure.text.format.NamedTextColor.AQUA,
-                            net.kyori.adventure.text.Component.text("列出在线玩家，点击传送"),
-                            this::sendPlayerMenu))
-                    .append(net.kyori.adventure.text.Component.space())
-                    .append(menuButton(menuItemTeleportDeath,
-                            net.kyori.adventure.text.format.NamedTextColor.LIGHT_PURPLE,
-                            net.kyori.adventure.text.Component.text("传送到上次死亡位置"),
-                            this::teleportToDeath))
-                    .build());
-            // 第三项单独一行 —— 三个按钮挤一行会超宽
-            player.sendMessage(net.kyori.adventure.text.Component.text()
-                    .append(net.kyori.adventure.text.Component.space())
-                    .append(menuButton(menuItemShowItem,
-                            net.kyori.adventure.text.format.NamedTextColor.YELLOW,
-                            net.kyori.adventure.text.Component.text(
-                                    "把手上那件物品展示给全服"),
-                            this::showHeldItem))
-                    .build());
-        } catch (Exception e) {
-            getLogger().warning("NetherLink: 发送菜单失败（" + player.getName() + "）: " + e);
-        }
-    }
-
-    /** 第二层：列出在线玩家（每项一个按钮）+ 返回。 */
-    private void sendPlayerMenu(Player player) {
-        try {
-            java.util.List<Player> targets = menuTargets(player);
-            player.sendMessage(net.kyori.adventure.text.Component.text()
-                    .append(net.kyori.adventure.text.Component.text(
-                            menuItemTeleportPlayer,
-                            net.kyori.adventure.text.format.NamedTextColor.AQUA,
-                            net.kyori.adventure.text.format.TextDecoration.BOLD))
-                    .append(menuRule())
-                    .build());
-            if (targets.isEmpty()) {
-                player.sendMessage(net.kyori.adventure.text.Component.text(
-                        "  当前没有其他在线玩家。",
-                        net.kyori.adventure.text.format.NamedTextColor.GRAY));
-            }
-            for (Player target : targets) {
-                // 🔴 **把目标名字捕获进闭包**，不编码序号 —— 序号会因玩家进出而
-                //    错位，名字才是身份。执行时按名字**重新查**（spec §7.5 裁决 2）。
-                final String name = target.getName();
-                // 🔴 悬停用 `show_entity`（用户 2026-10-11 提议）：显示那个玩家
-                //    实体本身，与物品栏里悬停玩家一致。需要 uuid（当场取，
-                //    同上面的「不信索引」同理，名字才是身份、uuid 只用于展示）。
-                player.sendMessage(net.kyori.adventure.text.Component.text()
-                        .append(net.kyori.adventure.text.Component.space())
-                        .append(menuButton(name,
-                                net.kyori.adventure.text.format.NamedTextColor.GREEN,
-                                net.kyori.adventure.text.event.HoverEvent.showEntity(
-                                        net.kyori.adventure.key.Key.key("minecraft:player"),
-                                        target.getUniqueId(),
-                                        net.kyori.adventure.text.Component.text(name)),
-                                p -> teleportToPlayerByName(p, name)))
-                        .build());
-            }
-            player.sendMessage(net.kyori.adventure.text.Component.text()
-                    .append(net.kyori.adventure.text.Component.space())
-                    .append(menuButton("返回",
-                            net.kyori.adventure.text.format.NamedTextColor.GRAY,
-                            net.kyori.adventure.text.Component.text("回到主菜单"),
-                            this::sendMainMenu))
-                    .build());
-        } catch (Exception e) {
-            getLogger().warning("NetherLink: 发送玩家列表失败（" + player.getName() + "）: " + e);
-        }
-    }
-
-    /**
-     * 展示手上的物品给**全服**（用户 2026-10-11 要求）。
-     *
-     * 可见文本 `⌜玩家名⌟ 展示了一件物品  ⌜物品名⌝ ×N`，物品名**蓝字 +
-     * show_item 悬停** —— 悬停所见与玩家在物品栏里一致
-     * （`ItemStack.asHoverEvent()` 带完整组件）。
-     *
-     * ⚠️ **不走 report()**：与传送那两项一样完全不依赖 AstrBot（离线可用、不消耗好感）。
-     * 走与传送相同的冷却闸门（menu-teleport-cooldown 同一个值），防连点刷屏。
-     */
-    private void showHeldItem(Player player) {
-        // 冷却闸门与传送共用：广播型动作必须有，否则连点=全服刷屏
-        if (!menuCooldownOk(player)) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "展示太频繁，请稍候。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            return;
-        }
-        org.bukkit.inventory.ItemStack held = player.getInventory().getItemInMainHand();
-        if (held == null || held.getType().isAir()) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "你手上没有东西。",
-                    net.kyori.adventure.text.format.NamedTextColor.GRAY));
-            return;
-        }
-        String name = held.hasData(io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME)
-                ? PLAIN.serialize(held.getData(
-                        io.papermc.paper.datacomponent.DataComponentTypes.CUSTOM_NAME))
-                : "";
-        if (name.isEmpty()) {
-            name = held.getType().getKey().getKey();
-        }
-        // show_item.count 上限 99，超了**整条消息发不出去** ⇒ 夹到 99
-        final int n = Math.max(1, Math.min(held.getAmount(), 99));
-        final net.kyori.adventure.text.Component head =
-                net.kyori.adventure.text.Component.text()
-                        .append(net.kyori.adventure.text.Component.text(
-                                "⌜" + player.getName() + "⌟ ",
-                                net.kyori.adventure.text.format.NamedTextColor.GOLD))
-                        .append(net.kyori.adventure.text.Component.text(
-                                "展示了一件物品  ",
-                                net.kyori.adventure.text.format.NamedTextColor.WHITE))
-                        .build();
-        // ⚠️ 这里**不能** `.build()` —— `Component.text()` 返回 `TextComponent`,
-        //    它没有 build()（本会话踩过；链式调用直接就是组件）
-        final net.kyori.adventure.text.Component body =
-                net.kyori.adventure.text.Component.text(
-                                "⌜" + name + "⌝ ×" + n,
-                                net.kyori.adventure.text.format.NamedTextColor.AQUA)
-                        .hoverEvent(held.asHoverEvent());
-        Bukkit.getGlobalRegionScheduler().execute(this, () ->
-                getServer().broadcast(head.append(body)));
-    }
-
-    /**
-     * 传送并**如实播报**：成功才广播那句话，失败私聊告知。
-     *
-     * 🔴 2026-10-12 修：原先两处都把 `teleportAsync` 的 future **丢掉**，
-     *    不管成没成都广播「X 已传送到 …」—— 那是**静默撒谎**
-     *    （被别的插件取消、目标区块加载不出来、Folia region 不对都会 false）。
-     * ⚠️ 回调不保证在主线程 ⇒ 切回 global region 再发消息。
-     * ⚠️ 失败要把冷却**退回去** —— 没传成不该罚玩家等。
-     */
-    private void teleportAndAnnounce(Player player,
-                                     org.bukkit.Location dest,
-                                     net.kyori.adventure.text.Component successLine,
-                                     java.util.UUID cooldownKey) {
-        player.teleportAsync(dest,
-                        org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN)
-                .thenAccept(ok -> Bukkit.getGlobalRegionScheduler().execute(this, () -> {
-                    if (Boolean.TRUE.equals(ok)) {
-                        getServer().broadcast(successLine);
-                    } else {
-                        // 失败：退冷却 + 如实告知（别让玩家以为传过去了）
-                        menuLastTeleport.remove(cooldownKey);
-                        player.sendMessage(net.kyori.adventure.text.Component.text(
-                                "传送没有成功（目标位置加载不出来，或被其它插件拦下）。",
-                                net.kyori.adventure.text.format.NamedTextColor.RED));
-                    }
-                }))
-                .exceptionally(ex -> {
-                    Bukkit.getGlobalRegionScheduler().execute(this, () -> {
-                        menuLastTeleport.remove(cooldownKey);
-                        player.sendMessage(net.kyori.adventure.text.Component.text(
-                                "传送出错：" + ex.getMessage(),
-                                net.kyori.adventure.text.format.NamedTextColor.RED));
-                    });
-                    return null;
-                });
-    }
-
-    /** 冷却检查。返回 true 表示这次点击可以执行。 */
-    private boolean menuCooldownOk(Player player) {
-        if (menuTeleportCooldownSec <= 0) {
-            return true;
-        }
-        long now = System.currentTimeMillis();
-        Long last = menuLastTeleport.get(player.getUniqueId());
-        if (last != null && now - last < menuTeleportCooldownSec * 1000L) {
-            return false;
-        }
-        menuLastTeleport.put(player.getUniqueId(), now);
-        return true;
-    }
-
-    /**
-     * 传送到某个玩家（按**名字**重新查；查不到就是已经下线）。
-     *
-     * ✅ 传送**成功公屏广播**（用户 2026-10-11 要求：让所有人都能看见谁传到哪去了）；
-     * 失败**只私聊**。
-     */
-    private void teleportToPlayerByName(Player player, String targetName) {
-        Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null || !target.isOnline()) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    targetName + " 已不在线。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            sendPlayerMenu(player);   // 名单变了，顺手重开一份
-            return;
-        }
-        if (target.getUniqueId().equals(player.getUniqueId())) {
-            return;
-        }
-        if (!menuCooldownOk(player)) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "传送太频繁，请稍候。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            return;
-        }
-        teleportAndAnnounce(player, target.getLocation(),
-                net.kyori.adventure.text.Component.text()
-                        .append(net.kyori.adventure.text.Component.text(player.getName(),
-                                net.kyori.adventure.text.format.NamedTextColor.AQUA))
-                        .append(net.kyori.adventure.text.Component.text(" 已传送到 ",
-                                net.kyori.adventure.text.format.NamedTextColor.YELLOW))
-                        .append(net.kyori.adventure.text.Component.text(target.getName(),
-                                net.kyori.adventure.text.format.NamedTextColor.AQUA))
-                        .build(),
-                player.getUniqueId());
-    }
-
-    /**
-     * 传送到上次死亡点。
-     *
-     * 坐标读 `Player.getLastDeathLocation()`（继承自 `HumanEntity`，`OfflinePlayer`
-     * 上也有）—— **不给死亡事件加坐标**，那会把玩家位置流进推群模板与 AI
-     * 上下文（claude.md 坑 11）。
-     */
-    private void teleportToDeath(Player player) {
-        org.bukkit.Location loc = player.getLastDeathLocation();
-        // ✅ 「没有死亡点记录」只私聊 —— 这是私事
-        if (loc == null) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "没有死亡点记录。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            return;
-        }
-        // ⚠️ Location 的 world 可能为 null（那份维度没被加载）—— 用**世界名**
-        //    重新解析，别指望直接 teleport 一个 world 为 null 的位置。
-        org.bukkit.World world = loc.getWorld();
-        org.bukkit.World resolved = world == null ? null : Bukkit.getWorld(world.getName());
-        if (resolved == null) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "死亡点所在世界已不可用。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            return;
-        }
-        if (!menuCooldownOk(player)) {
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    "传送太频繁，请稍候。",
-                    net.kyori.adventure.text.format.NamedTextColor.RED));
-            return;
-        }
-        org.bukkit.Location dest = new org.bukkit.Location(resolved,
-                loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
-        teleportAndAnnounce(player, dest,
-                net.kyori.adventure.text.Component.text()
-                        .append(net.kyori.adventure.text.Component.text(player.getName(),
-                                net.kyori.adventure.text.format.NamedTextColor.AQUA))
-                        .append(net.kyori.adventure.text.Component.text(" 已传送到死亡点",
-                                net.kyori.adventure.text.format.NamedTextColor.YELLOW))
-                        .build(),
-                player.getUniqueId());
-    }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onQuit(PlayerQuitEvent event) {
-        menuLastTeleport.remove(event.getPlayer().getUniqueId());
+        if (menuFlow != null) {
+            menuFlow.onQuit(event.getPlayer());
+        }
+        karmaByName.remove(event.getPlayer().getName().toLowerCase(java.util.Locale.ROOT));
         JsonObject o = new JsonObject();
         o.addProperty("type", "leave");
         o.addProperty("player", event.getPlayer().getName());
@@ -791,6 +281,10 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 case "chat", "bot_reply" -> handleLineDown(data);
                 case "command" -> handleCommandDown(data);
                 case "action_offer" -> handleActionOffer(data);
+                // 即时执行（送礼收下）：不等玩家点，复核后直接执行；不私聊玩家，只回报结果
+                case "action_run" -> handleActionRun(data);
+                // 好感同步：AstrBot 答复 karma_query、好感一变就推；本地菜单显示用
+                case "karma_update" -> handleKarmaUpdate(data);
                 // 🔴 **查玩家物品**（用户 2026-10-12 定案）：只读、把组件序列化成
                 //    **给 AI 看的文本**回上去 —— 这样 AI 不用再手写 `data get`
                 //    （它没有 26.3 的训练数据，那正是坑 13 要消灭的事）。
@@ -798,6 +292,8 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 case "inspect" -> handleInspect(data);
                 // 发卡前的快照：读槽位真实物品 + 试造物品（玩家还没看到卡）。
                 case "item_snapshot" -> handleItemSnapshot(data);
+                // 整包清单：AstrBot 那边认物品、挑槽位，本端只如实报每一格是什么（只读）
+                case "inventory" -> handleInventory(data);
                 default -> {
                     // hello 应答/未知类型忽略
                 }
@@ -1315,24 +811,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             }
             // 发卡前的槽位快照（**必须在主线程读**）。
             // 只存 steps 里点名的槽位：take（check / clear）与 keep（modify）。
-            java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot =
-                    new java.util.LinkedHashMap<>();
-            for (com.google.gson.JsonElement se : steps) {
-                JsonObject st = se.getAsJsonObject();
-                if (!st.has("slot")) {
-                    continue;
-                }
-                String slot = st.get("slot").getAsString();
-                if (snapshot.containsKey(slot)) {
-                    continue;
-                }
-                org.bukkit.inventory.ItemStack it = readSlot(p, slot);
-                // 🔴 clone：readSlot 给的是背包里那个实例的引用。
-                // 🔴 空槽也存一条 null —— 否则点击复核遍历不到它，玩家在
-                //    发卡后往空格里放东西就不会被判「已变动」。
-                snapshot.put(slot,
-                        it == null || it.getType().isAir() ? null : it.clone());
-            }
+            java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot = snapshotSlots(p, steps);
             pendingActions.put(token,
                     new Pending(steps.toString(), snapshot, deadline));
             sendConfirmCard(p, token, card);
@@ -1351,6 +830,186 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         pendingActions.entrySet().removeIf(e -> now > e.getValue().deadline);
         // 已处理 token 只留 5 分钟：连点窗口远小于它，再久也没人会点
         usedActions.entrySet().removeIf(e -> now - e.getValue() > 5L * 60L * 1000L);
+    }
+
+    /** steps 里点名的槽位 → 此刻那一格的物品（克隆；空格存 null）。发卡与即时执行共用。 */
+    private java.util.Map<String, org.bukkit.inventory.ItemStack> snapshotSlots(
+            Player p, com.google.gson.JsonArray steps) {
+        java.util.Map<String, org.bukkit.inventory.ItemStack> snapshot =
+                new java.util.LinkedHashMap<>();
+        for (com.google.gson.JsonElement se : steps) {
+            JsonObject st = se.getAsJsonObject();
+            if (!st.has("slot")) {
+                continue;
+            }
+            String slot = st.get("slot").getAsString();
+            if (snapshot.containsKey(slot)) {
+                continue;
+            }
+            org.bukkit.inventory.ItemStack it = readSlot(p, slot);
+            // 🔴 clone：readSlot 给的是背包里那个实例的引用。
+            // 🔴 空槽也存一条 null —— 否则复核遍历不到它，玩家在
+            //    发卡后往空格里放东西就不会被判「已变动」。
+            snapshot.put(slot,
+                    it == null || it.getType().isAir() ? null : it.clone());
+        }
+        return snapshot;
+    }
+
+    /**
+     * 即时执行（AstrBot 的 `action_run{token, player, steps, ttl_seconds}`）：送礼收下时用。
+     *
+     * <p>与玩家点确认走**同一条**执行路径（{@link #executePending}）：复核、预校验、歧义检查
+     * 一个不少，只是不发卡、不私聊玩家。任何一步没过都如实回报，AstrBot 那边不动好感、不播报。
+     */
+    private void handleActionRun(JsonObject data) {
+        final int token = data.has("token") ? data.get("token").getAsInt() : 0;
+        final String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        final com.google.gson.JsonArray steps = data.has("steps")
+                ? data.getAsJsonArray("steps") : new com.google.gson.JsonArray();
+        if (token == 0 || playerName.isEmpty()) {
+            getLogger().warning("NetherLink: action_run 缺 token 或 player，忽略");
+            return;
+        }
+        long ttl = 8L;
+        try {
+            if (data.has("ttl_seconds")) {
+                // AstrBot 的 TTL 是 float（JSON 里是 `8.0`）—— 按 double 读，getAsLong 会抛
+                double sec = data.get("ttl_seconds").getAsDouble();
+                if (Double.isFinite(sec)) {
+                    ttl = Math.max(1L, Math.min((long) Math.ceil(sec), 60L));
+                }
+            }
+        } catch (Exception e) {
+            ttl = 8L;
+        }
+        // 没有「MC 先过期」的余地：玩家点不了任何东西，不留那个窗口
+        final long deadline = System.currentTimeMillis() + ttl * 1_000L;
+        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
+            Player p = Bukkit.getPlayerExact(playerName);
+            if (p == null) {
+                reportActionResult(token, playerName, false, "玩家不在线");
+                return;
+            }
+            try {
+                // 快照现在读：从 AstrBot 挑槽位到执行之间，玩家可能动过背包
+                executePending(p, new Pending(steps.toString(), snapshotSlots(p, steps), deadline),
+                        token, true);
+            } catch (Throwable t) {
+                getLogger().warning("NetherLink: 处理 action_run 失败（" + playerName + "）: " + t);
+                reportActionResult(token, playerName, false, "执行异常："
+                        + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+        });
+    }
+
+    /**
+     * 整包清单（AstrBot 的 `inventory{id, player}` → `inventory_result`）：所有非空槽位，
+     * 每格报「是什么、几个、叫什么、是不是普通的、显式组件」。挑槽位在 AstrBot 那边做，
+     * 本端只如实报。**只读**。
+     *
+     * <p>`name` 只报改过的名字（custom_name）：没改名的留空，AstrBot 那边按 ID 兜底、
+     * 显示时用 MC 自己的本地化名。`plain` = 没有任何显式写上去的组件（没改名、附魔、属性、说明…）。
+     */
+    private void handleInventory(JsonObject data) {
+        final String id = data.has("id") ? data.get("id").getAsString() : "";
+        final String playerName = data.has("player") ? data.get("player").getAsString() : "";
+        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
+            JsonObject out = new JsonObject();
+            out.addProperty("type", "inventory_result");
+            out.addProperty("id", id);
+            com.google.gson.JsonArray items = new com.google.gson.JsonArray();
+            out.add("items", items);
+            try {
+                Player p = Bukkit.getPlayerExact(playerName);
+                out.addProperty("online", p != null);
+                if (p != null) {
+                    for (String slot : listingSlots(p)) {
+                        org.bukkit.inventory.ItemStack it = readSlot(p, slot);
+                        if (it == null || it.getType().isAir()) {
+                            continue;
+                        }
+                        JsonObject e = new JsonObject();
+                        e.addProperty("slot", slot);
+                        e.addProperty("id", it.getType().getKey().toString());
+                        e.addProperty("count", it.getAmount());
+                        e.addProperty("name", itemCustomName(it));
+                        e.addProperty("plain", isPlainStack(it));
+                        e.addProperty("components", componentsSnbt(it));
+                        items.add(e);
+                    }
+                }
+            } catch (Throwable t) {
+                getLogger().warning("NetherLink: 处理 inventory 失败（" + playerName + "）: " + t);
+                out.addProperty("error", "读背包失败："
+                        + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+            }
+            report(out);
+        });
+    }
+
+    /** 这一组是不是「普通的」：没有任何显式写上去的组件。 */
+    private boolean isPlainStack(org.bukkit.inventory.ItemStack it) {
+        for (io.papermc.paper.datacomponent.DataComponentType type : it.getDataTypes()) {
+            if (it.isDataOverridden(type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // 好感（数只有 AstrBot 有；这里是它推来的一份副本，给本地菜单显示用）
+    // ------------------------------------------------------------------
+
+    /** 游戏名（小写）→ 好感。AstrBot 推来 / 答复过才有；玩家退服就忘。 */
+    private final java.util.Map<String, Integer> karmaByName =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 问 AstrBot：这些玩家现在好感是多少（它逐个回一条 `karma_update`）。 */
+    private void queryKarma(java.util.List<String> players) {
+        if (players.isEmpty()) {
+            return;
+        }
+        JsonObject o = new JsonObject();
+        o.addProperty("type", "karma_query");
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        for (String p : players) {
+            arr.add(p);
+        }
+        o.add("players", arr);
+        report(o);
+    }
+
+    /** 与 AstrBot 的握手发完了：把在线玩家的好感问一遍（重启 / 重连后本地是空的）。 */
+    public void onAstrBotReady() {
+        Bukkit.getGlobalRegionScheduler().execute(this, () -> {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                names.add(p.getName());
+            }
+            queryKarma(names);
+        });
+    }
+
+    /** 某个玩家现在的好感；AstrBot 还没说过就是 null（菜单显示「还没同步」）。 */
+    Integer karmaOf(String playerName) {
+        if (playerName == null || playerName.isEmpty()) {
+            return null;
+        }
+        return karmaByName.get(playerName.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    private void handleKarmaUpdate(JsonObject data) {
+        if (!data.has("player") || !data.has("karma")
+                || !data.get("karma").getAsJsonPrimitive().isNumber()) {
+            return;
+        }
+        String name = data.get("player").getAsString();
+        if (name.isEmpty()) {
+            return;
+        }
+        karmaByName.put(name.toLowerCase(java.util.Locale.ROOT), data.get("karma").getAsInt());
     }
 
     /**
@@ -1434,10 +1093,17 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             if (key.startsWith("merge:")) {
                 String slot = key.substring(6);
                 org.bukkit.inventory.ItemStack cur = readSlot(p, slot);
-                err = cur == null || cur.getType().isAir()
-                        ? "那一格是空的：" + slot
-                        : (buildMergedItem(cur, comps) == null
-                           ? "组件写法有问题，服务器造不出来" : null);
+                if (cur == null || cur.getType().isAir()) {
+                    err = "那一格是空的：" + slot;
+                } else {
+                    // 原有的附魔随结果回报：AstrBot 据此算「新加了哪几级」、给卡片做悬停
+                    //（它自己读不到 Fabric / NeoForge 端物品上的附魔）
+                    e.add("before", enchantmentsOf(cur));
+                    org.bukkit.inventory.ItemStack merged = buildMergedItem(cur, comps);
+                    String[] why = new String[1];
+                    err = merged == null ? "组件写法有问题，服务器造不出来"
+                            : (applyEnchants(merged, b, why) == null ? why[0] : null);
+                }
             } else {
                 err = buildItem(b.get("id").getAsString(), 1, comps) == null
                       ? "物品写法有问题，服务器造不出来" : null;
@@ -1949,18 +1615,37 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             return;
         }
         String rawSteps = pending.steps;
+        executePending(player, pending, token, false);
+    }
+
+    /**
+     * 执行一条待办的 steps：过期检查 → 复核快照 → 预校验 → 歧义检查 → 动手 → 回报。
+     *
+     * <p>玩家点确认（{@link #runSteps}）与 AstrBot 的即时执行（{@link #handleActionRun}）
+     * 都走这里 —— **同一套复核**。{@code silent} = 不私聊玩家：即时执行的玩家没看到过卡片，
+     * 突然冒出一句「物品已变动」只会莫名其妙；原因回报给 AstrBot，由 AI 决定怎么跟他说。
+     */
+    private void executePending(Player player, Pending pending, int token, boolean silent) {
+        java.util.function.Consumer<String> tell = msg -> {
+            if (!silent) {
+                player.sendMessage(net.kyori.adventure.text.Component.text(
+                        msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+            }
+        };
+        String rawSteps = pending.steps;
         // 🔴 **过期检查**：卡片点击回调的 lifetime 是 1 小时，而 AstrBot 的
         //    action_confirm_ttl 默认只有 120 秒。AstrBot 认不出 token 时不会
         //    结算好感 —— 这里若还照做，就是「物品照给、好感不扣」。
         if (System.currentTimeMillis() > pending.deadline) {
             String msg = "确认已过期，请重新发起。本次没有扣任何东西。";
-            player.sendMessage(net.kyori.adventure.text.Component.text(
-                    msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+            tell.accept(msg);
             reportActionResult(token, player.getName(), false, msg);
             return;
         }
-        // 记下 token 已进入执行：连点第二次时给「已经处理过了」，不再重复执行
-        usedActions.put(token, System.currentTimeMillis());
+        if (!silent) {
+            // 记下 token 已进入执行：连点第二次时给「已经处理过了」，不再重复执行
+            usedActions.put(token, System.currentTimeMillis());
+        }
         try {
             // ⓪ **复核发卡时的快照**：玩家可能在「看到卡」与「点确认」之间
             //    把那一格的物品换掉/拿走。换货后仍按卡片执行 = 扣错东西，
@@ -1973,8 +1658,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         e.getValue(), now, needForSlot(rawSteps, slot));
                 if (problem != null) {
                     String msg = "槽位 " + slot + "：" + problem;
-                    player.sendMessage(net.kyori.adventure.text.Component.text(
-                            msg, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    tell.accept(msg);
                     reportActionResult(token, player.getName(), false, msg);
                     return;
                 }
@@ -1999,6 +1683,19 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                             problem = (have == 0
                                     ? "那一格是空的：" + slot + "（" + stepLabel(st, slot) + "）"
                                     : "槽位 " + slot + " 上只有 " + have + " 个，不够 " + need);
+                        } else if (st.has("id")) {
+                            // check 带 id = AstrBot 挑槽位时看到的就是这个东西。没有确认卡，
+                            // 玩家没机会看一眼再换：那一格现在换了别的东西就一个都不拿
+                            String want = st.get("id").getAsString();
+                            if (!want.contains(":")) {
+                                want = "minecraft:" + want;
+                            }
+                            org.bukkit.inventory.ItemStack cur = readSlot(player, slot);
+                            if (cur == null || !want.equalsIgnoreCase(
+                                    cur.getType().getKey().toString())) {
+                                problem = "槽位 " + slot + " 上现在不是「" + stepLabel(st, want)
+                                        + "」，东西被动过了，一个都没拿";
+                            }
                         }
                     } else {
                         String id = st.get("item").getAsString();
@@ -2022,8 +1719,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 }
                 if (problem != null) {
                     // 用户 2026-10-11：失败由 **MC 端私聊**（不经 AstrBot，要立刻看到）
-                    player.sendMessage(net.kyori.adventure.text.Component.text(
-                            problem, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    tell.accept(problem);
                     reportActionResult(token, player.getName(), false, problem);
                     return;   // ⚠️ 一个都不动
                 }
@@ -2046,8 +1742,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                             + where.size() + " 件，分散在 " + String.join("、", where)
                             + " —— 要交哪一件？请说清（或用槽位写法，如 "
                             + where.get(0) + "=名字）。本次没有扣任何东西。";
-                    player.sendMessage(net.kyori.adventure.text.Component.text(
-                            problem, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    tell.accept(problem);
                     reportActionResult(token, player.getName(), false, problem);
                     return;
                 }
@@ -2061,8 +1756,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                 }
                 String err = applyStep(player, st);
                 if (err != null) {
-                    player.sendMessage(net.kyori.adventure.text.Component.text(
-                            err, net.kyori.adventure.text.format.NamedTextColor.RED));
+                    tell.accept(err);
                     reportActionResult(token, player.getName(), false, err);
                     return;
                 }
@@ -2148,10 +1842,12 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             return "那个槽位是空的：" + slot;
         }
         String spec = st.get("raw").getAsString();
-        if (buildMergedItem(cur, spec) == null) {
+        org.bukkit.inventory.ItemStack built = buildMergedItem(cur, spec);
+        if (built == null) {
             return "组件写法有问题，服务器造不出来：" + spec;
         }
-        return null;
+        String[] why = new String[1];
+        return applyEnchants(built, st, why) == null ? why[0] : null;
     }
 
     /** 步骤的显示名（step 里的 name，缺了就用物品 id）。 */
@@ -2323,7 +2019,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      *    拷到原物品上，就正好等于「只改他要改的」。
      *
      * ⚠️ 附魔是**整体替换**（写 enchantments 就是换掉整套），
-     *    不是「往里加一条」。这与原版 `/item modify` 一致。
+     *    不是「往里加一条」。这与原版 `/item modify` 一致 —— 所以加减附魔
+     *    不走组件串，走步骤上的 `enchant_add` / `enchant_remove`
+     *    （见 {@link #applyEnchants}）。这里只管卡片预览那一条。
      *
      * @param cur  玩家原有的物品（读，不改）
      * @param spec LLM 写的组件串，如 `custom_name={text:"龙鳞"}`
@@ -2339,8 +2037,105 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         org.bukkit.inventory.ItemStack merged = cur.clone();
         // 只把 LLM 显式写的那几个组件套上去；其余保持玩家物品原样。
         merged.copyDataFrom(temp, temp::isDataOverridden);
+        // 显式写的空附魔（`enchantments={}`，附魔删光时卡片预览就这么拼）与「没写」
+        // 是同一个值，isDataOverridden 分不出来 → 预览里旧附魔还挂着。那一条手工清掉。
+        if (EMPTY_ENCHANTS.matcher(spec).find() && !merged.getEnchantments().isEmpty()
+                && !temp.isDataOverridden(
+                        io.papermc.paper.datacomponent.DataComponentTypes.ENCHANTMENTS)) {
+            merged.setData(io.papermc.paper.datacomponent.DataComponentTypes.ENCHANTMENTS,
+                    io.papermc.paper.datacomponent.item.ItemEnchantments.itemEnchantments(
+                            java.util.Map.of()));
+        }
         merged.setAmount(cur.getAmount());
         return merged;
+    }
+
+    /** 组件串里显式写的空附魔：`enchantments={}`（中间允许空白）。 */
+    private static final java.util.regex.Pattern EMPTY_ENCHANTS =
+            java.util.regex.Pattern.compile("enchantments\\s*=\\s*\\{\\s*\\}");
+
+    /**
+     * 物品**现有的**附魔 → `{附魔id: 等级}`（id 带命名空间）。
+     * 试造（`item_snapshot` 的 `merge:` 试造）时随结果回报：AstrBot 据此算
+     * 「新加了哪几级」的钱、给卡片做悬停 —— 它自己读不到，所以由这里报。
+     */
+    private JsonObject enchantmentsOf(org.bukkit.inventory.ItemStack it) {
+        JsonObject out = new JsonObject();
+        for (java.util.Map.Entry<org.bukkit.enchantments.Enchantment, Integer> e
+                : it.getEnchantments().entrySet()) {
+            out.addProperty(e.getKey().getKey().toString(), e.getValue());
+        }
+        return out;
+    }
+
+    /** `minecraft:sharpness` → `sharpness`（报错时用，AI 读着省事）。 */
+    private static String shortEnchant(String id) {
+        int i = id.indexOf(':');
+        return i < 0 ? id : id.substring(i + 1);
+    }
+
+    /** 附魔 id → 注册表里的那一项；不认识或写得不合法都算没有。 */
+    private static org.bukkit.enchantments.Enchantment lookupEnchant(String id) {
+        try {
+            return io.papermc.paper.registry.RegistryAccess.registryAccess()
+                    .getRegistry(io.papermc.paper.registry.RegistryKey.ENCHANTMENT)
+                    .get(org.bukkit.NamespacedKey.fromString(id));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 附魔的增删（步骤 / 试造带 `enchant_add` / `enchant_remove` 时；都不带原样返回）：
+     * 以 {@code built} **现有的**附魔为底，列进 remove 的删掉、add 里的**同名覆盖**，
+     * 其余一个不动。
+     *
+     * 🔴 必须在 MC 端、在**真物品**上做：AstrBot 那边读不到物品原有的附魔
+     *    （Fabric / NeoForge 端的整包清单不带组件串），让它拼「整套附魔」等于
+     *    把原有附魔冲掉 —— 2026-10-11 用户在这里踩过「改个名把附魔改没了」。
+     *
+     * ⚠️ 走 {@code ItemMeta} 的增删，不走组件串：附魔删光是 `enchantments={}`，
+     *    它与「没写」等值，`buildMergedItem` 那条路不认。
+     *
+     * @param why  失败时 why[0] = 给 AI 看的原因
+     * @return 改好的物品（就地改 built）；失败返回 null
+     */
+    private org.bukkit.inventory.ItemStack applyEnchants(
+            org.bukkit.inventory.ItemStack built, JsonObject st, String[] why) {
+        JsonObject add = st.has("enchant_add") && st.get("enchant_add").isJsonObject()
+                ? st.getAsJsonObject("enchant_add") : null;
+        com.google.gson.JsonArray remove = st.has("enchant_remove")
+                && st.get("enchant_remove").isJsonArray()
+                ? st.getAsJsonArray("enchant_remove") : null;
+        if (add == null && remove == null) {
+            return built;
+        }
+        org.bukkit.inventory.meta.ItemMeta meta = built.getItemMeta();
+        if (remove != null) {
+            for (com.google.gson.JsonElement re : remove) {
+                String id = re.getAsString();
+                org.bukkit.enchantments.Enchantment en = lookupEnchant(id);
+                // 物品上没有的附魔不删：收了「删附魔」的钱却什么都没发生，AI 还以为删掉了
+                if (en == null || !meta.hasEnchant(en)) {
+                    why[0] = "这件物品上没有附魔 " + shortEnchant(id);
+                    return null;
+                }
+                meta.removeEnchant(en);
+            }
+        }
+        if (add != null) {
+            for (java.util.Map.Entry<String, com.google.gson.JsonElement> ae : add.entrySet()) {
+                org.bukkit.enchantments.Enchantment en = lookupEnchant(ae.getKey());
+                if (en == null) {
+                    why[0] = "没有这种附魔：" + shortEnchant(ae.getKey());
+                    return null;
+                }
+                // true = 不管等级上限与物品是否适用（与 /enchant 不同，和 /give 一致）
+                meta.addEnchant(en, ae.getValue().getAsInt(), true);
+            }
+        }
+        built.setItemMeta(meta);
+        return built;
     }
 
     /**
@@ -2371,6 +2166,11 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         org.bukkit.inventory.ItemStack built = buildMergedItem(cur, spec);
         if (built == null) {
             return "组件写法有问题，服务器造不出来：" + spec;
+        }
+        // 附魔的增删套在**真物品**上（见 applyEnchants 的说明）
+        String[] why = new String[1];
+        if (applyEnchants(built, st, why) == null) {
+            return why[0];
         }
         if (es != null) {
             player.getEquipment().setItem(es, built);

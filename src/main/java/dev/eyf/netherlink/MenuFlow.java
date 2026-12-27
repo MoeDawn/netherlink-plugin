@@ -1,0 +1,670 @@
+package dev.eyf.netherlink;
+
+import java.io.File;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.inventory.ItemStack;
+
+/**
+ * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
+ *
+ * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词<b>整条相等</b>
+ * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
+ * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；最下面一行是自己的好感
+ * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
+ * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
+ *
+ * <p>好感只有 AstrBot 知道（{@code karma_update} 推来的副本，本端只显示）。
+ * 「谁隐藏了自己的好感」记在 {@code menu-data.yml}（按 UUID，重进服、重启都记得）。
+ *
+ * <p>用 Paper 的点击回调（{@link ClickEvent#callback}），不用 {@code /trigger} 计分板：
+ * {@code /trigger} 会回显自己的成功/失败消息，而且用一次就自锁。回调由客户端直接回传
+ * 一个自定义点击包，无指令、无计分板、无回显。来自 AstrBot 的<b>确认卡也走点击回调</b>。
+ *
+ * <p>传送、展示与<b>赠送</b>共用冷却闸门（{@code menu-teleport-cooldown}）——
+ * 后两个是全服广播，连点会刷屏。赠送先私聊确认（写明送什么、给谁），点「确认赠送」才动东西；
+ * 对方不用确认，背包满了掉在他脚边。
+ */
+final class MenuFlow {
+
+    private static final PlainTextComponentSerializer PLAIN =
+            PlainTextComponentSerializer.plainText();
+
+    /** 菜单配置（{@code config.yml} 的 menu-* 键读进来的一组；键名与默认值同另两端）。 */
+    static final class MenuConfig {
+        boolean enable = true;
+        List<String> triggers = List.of("菜单", "menu", "メニュー");
+        String title = "✦ 菜单 ✦";
+        String itemTeleportPlayer = "传送到玩家";
+        String itemTeleportDeath = "传送到死亡点";
+        String itemShowItem = "展示手上的物品";
+        String itemGift = "赠送手上的物品";
+        boolean giftEnable = true;
+        long cooldownSec = 3L;
+        int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
+    }
+
+    private static final String DEFAULT_TRIGGERS = "菜单,menu,メニュー";
+    private static final String DEFAULT_TITLE = "✦ 菜单 ✦";
+    private static final String DEFAULT_ITEM_TELEPORT_PLAYER = "传送到玩家";
+    private static final String DEFAULT_ITEM_TELEPORT_DEATH = "传送到死亡点";
+    private static final String DEFAULT_ITEM_SHOW_ITEM = "展示手上的物品";
+    private static final String DEFAULT_ITEM_GIFT = "赠送手上的物品";
+    private static final int DEFAULT_PLAYER_PAGE_SIZE = 8;
+
+    private final MenuConfig cfg = new MenuConfig();
+
+    /** 玩家 UUID → 上次动作毫秒时间戳。只在 global region 线程访问，无需并发容器。 */
+    private final Map<UUID, Long> lastAction = new HashMap<>();
+
+    /** 不想让别人在玩家列表里看到自己好感的玩家（UUID）。只在 global region 线程访问。 */
+    private final Set<UUID> hiddenKarma = new HashSet<>();
+
+    /** 存盘的版本号：每改一次隐藏名单加一。晚到的旧写靠它放弃，不让旧名单盖掉新的。 */
+    private volatile int dataVersion;
+
+    private final NetherLinkPlugin plugin;
+
+    MenuFlow(NetherLinkPlugin plugin) {
+        this.plugin = plugin;
+    }
+
+    MenuConfig config() {
+        return cfg;
+    }
+
+    /** 读 {@code menu-*} 键：缺项、空串、类型不对一律用默认值（与另两端口径一致）。 */
+    void load(FileConfiguration c) {
+        cfg.enable = c.getBoolean("menu-enable", true);
+        cfg.triggers = parseTriggers(c.getString("menu-triggers", DEFAULT_TRIGGERS));
+        cfg.title = text(c, "menu-title", DEFAULT_TITLE);
+        cfg.itemTeleportPlayer = text(c, "menu-item-teleport-player", DEFAULT_ITEM_TELEPORT_PLAYER);
+        cfg.itemTeleportDeath = text(c, "menu-item-teleport-death", DEFAULT_ITEM_TELEPORT_DEATH);
+        cfg.itemShowItem = text(c, "menu-item-show-item", DEFAULT_ITEM_SHOW_ITEM);
+        cfg.giftEnable = c.getBoolean("menu-gift-enable", true);
+        cfg.itemGift = text(c, "menu-item-gift", DEFAULT_ITEM_GIFT);
+        cfg.cooldownSec = c.getLong("menu-teleport-cooldown", 3L);
+        cfg.playerPageSize = c.getInt("menu-player-page-size", DEFAULT_PLAYER_PAGE_SIZE);
+    }
+
+    /** 读 {@code menu-data.yml}（隐藏了好感的名单）。没有这个文件、或它坏了，都当没人隐藏。 */
+    void loadData() {
+        hiddenKarma.clear();
+        File file = dataFile();
+        if (!file.isFile()) {
+            return;
+        }
+        try {
+            for (String s : YamlConfiguration.loadConfiguration(file).getStringList("hidden-karma")) {
+                try {
+                    hiddenKarma.add(UUID.fromString(s));
+                } catch (IllegalArgumentException ignored) {
+                    // 坏了的条目跳过：一行都读不懂的名单不该拖垮整个菜单
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 读 menu-data.yml 失败（当作没人隐藏）: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 把隐藏名单写回 {@code menu-data.yml}（按 UUID 排序，同一份名单每次写出来都一样）。
+     *
+     * <p>🔴 **写盘不占主线程**：名单在当前线程排好序，再交给异步调度器。
+     * 异步线程之间不保证先后，所以带一个版本号（见 {@link #writeData}）。
+     */
+    private void saveData() {
+        final List<String> out = new ArrayList<>();
+        for (UUID id : new TreeSet<>(hiddenKarma)) {
+            out.add(id.toString());
+        }
+        final int version = ++dataVersion;
+        try {
+            Bukkit.getAsyncScheduler().runNow(plugin, t -> writeData(out, version));
+        } catch (RuntimeException e) {
+            writeData(out, version);       // 调度不了（插件正在停用）就在当前线程写，总比丢了好
+        }
+    }
+
+    /** 只在异步线程跑：把一份排好序的名单落盘。写之前发现自己已经过时就不写。 */
+    private void writeData(List<String> out, int version) {
+        try {
+            if (version != dataVersion) {
+                return;         // 已有更新的名单在排队或已写完，这份不要盖回去
+            }
+            YamlConfiguration y = new YamlConfiguration();
+            y.set("hidden-karma", out);
+            File file = dataFile();
+            file.getParentFile().mkdirs();
+            y.save(file);
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 写 menu-data.yml 失败（隐藏开关重启后会丢）: " + e.getMessage());
+        }
+    }
+
+    private File dataFile() {
+        return new File(plugin.getDataFolder(), "menu-data.yml");
+    }
+
+    private static String text(FileConfiguration c, String key, String def) {
+        String v = c.getString(key, def);
+        return v == null || v.isBlank() ? def : v;
+    }
+
+    private static List<String> parseTriggers(String raw) {
+        List<String> list = new ArrayList<>();
+        for (String m : raw.split(",")) {
+            if (!m.isBlank()) {
+                list.add(m.strip());
+            }
+        }
+        return list;
+    }
+
+    /** 这条聊天是不是菜单触发词（整条相等；英文不区分大小写，中文不受影响）。 */
+    boolean isTrigger(String plain) {
+        if (!cfg.enable || plain == null) {
+            return false;
+        }
+        String text = plain.strip();
+        for (String trigger : cfg.triggers) {
+            if (trigger.equalsIgnoreCase(text)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 触发菜单：私聊主菜单（global region 线程）。 */
+    void openMainMenu(Player player) {
+        try {
+            player.sendMessage(Component.text()
+                    .append(Component.text(cfg.title, NamedTextColor.GOLD, TextDecoration.BOLD))
+                    .append(menuRule())
+                    .build());
+            player.sendMessage(Component.text()
+                    .append(Component.text(" "))
+                    .append(menuButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA,
+                            teleportPlayerHover(player), p -> sendPlayerMenu(p, 1, false)))
+                    .append(Component.text(" "))
+                    .append(menuButton(cfg.itemTeleportDeath, NamedTextColor.LIGHT_PURPLE,
+                            deathHover(player), this::teleportToDeath))
+                    .build());
+            // 第三、四项各占一行 —— 几个按钮挤一行会超宽
+            player.sendMessage(Component.text()
+                    .append(Component.text(" "))
+                    .append(menuButton(cfg.itemShowItem, NamedTextColor.YELLOW,
+                            Component.text("把手上的物品展示给全服"), this::showHeldItem))
+                    .build());
+            if (cfg.giftEnable) {
+                player.sendMessage(Component.text()
+                        .append(Component.text(" "))
+                        .append(menuButton(cfg.itemGift, NamedTextColor.YELLOW,
+                                Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
+                                p -> sendPlayerMenu(p, 1, true)))
+                        .build());
+            }
+            sendKarmaLine(player);
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送菜单失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /** 主菜单最后一行：自己的好感（AstrBot 还没推来就直说）+ 隐藏 / 公开开关。 */
+    private void sendKarmaLine(Player player) {
+        Integer karma = plugin.karmaOf(player.getName());
+        boolean hidden = hiddenKarma.contains(player.getUniqueId());
+        player.sendMessage(Component.text()
+                .append(Component.text("  你的好感：", NamedTextColor.GRAY))
+                .append(karma == null
+                        ? Component.text("还没同步，连上 AstrBot 后会更新", NamedTextColor.DARK_GRAY)
+                        : Component.text(String.valueOf(karma), karmaColor(karma)))
+                .append(Component.text("   "))
+                .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", NamedTextColor.GRAY,
+                        Component.text(hidden ? "点一下：别人在玩家列表里就能看到你的好感"
+                                : "点一下：别人在玩家列表里就看不到你的好感"),
+                        this::toggleKarmaHidden))
+                .build());
+    }
+
+    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后重开主菜单（开关和那句提示要换）。 */
+    private void toggleKarmaHidden(Player player) {
+        UUID id = player.getUniqueId();
+        boolean hidden = !hiddenKarma.contains(id);
+        if (hidden) {
+            hiddenKarma.add(id);
+        } else {
+            hiddenKarma.remove(id);
+        }
+        saveData();
+        player.sendMessage(Component.text(hidden
+                ? "已隐藏：别人在玩家列表里看不到你的好感。"
+                : "已公开：别人在玩家列表里能看到你的好感。", NamedTextColor.GRAY));
+        openMainMenu(player);
+    }
+
+    /** 分隔线（16 个 ✦，与标题同行）。 */
+    private static Component menuRule() {
+        return Component.text(" ✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦✦", NamedTextColor.DARK_GRAY);
+    }
+
+    /** 带点击回调的按钮，悬停显示一段文字。 */
+    private Component menuButton(String label, NamedTextColor color, Component hover,
+                                 Consumer<Player> action) {
+        return menuButton(label, color, HoverEvent.showText(hover), action);
+    }
+
+    /** 同上，但悬停事件由调用方给 —— 玩家列表用 show_entity，赠送确认用 show_item。 */
+    private Component menuButton(String label, NamedTextColor color, HoverEvent<?> hover,
+                                 Consumer<Player> action) {
+        return Component.text()
+                .append(Component.text("[ " + label + " ]").decorate(TextDecoration.BOLD))
+                .color(color)
+                .hoverEvent(hover)
+                .clickEvent(ClickEvent.callback((Audience audience) -> {
+                    if (!(audience instanceof Player clicker)) {
+                        return;
+                    }
+                    // 回调不保证在主线程（Paper 从网络包处理时调）⇒ 切到 global region 线程
+                    Bukkit.getGlobalRegionScheduler().execute(plugin, () -> action.accept(clicker));
+                }, opts -> opts
+                        .uses(ClickCallback.UNLIMITED_USES)
+                        .lifetime(Duration.ofHours(1))))
+                .build();
+    }
+
+    /** 「传送到玩家」的悬停：带上现在有几个人可以传。 */
+    private Component teleportPlayerHover(Player player) {
+        int n = menuTargets(player).size();
+        return Component.text(n > 0 ? "其他在线玩家 " + n + " 人，点击选择传送目标"
+                : "当前没有其他在线玩家");
+    }
+
+    /** 「传送到死亡点」的悬停：死亡点的维度与坐标；没有记录就直说。 */
+    private Component deathHover(Player player) {
+        Location loc = player.getLastDeathLocation();
+        if (loc == null) {
+            return Component.text("暂无死亡点记录");
+        }
+        World world = loc.getWorld();
+        if (world == null) {
+            return Component.text("传送到上次死亡位置（所在世界已不可用）");
+        }
+        return Component.text("传送到上次死亡位置：" + world.getKey() + " "
+                + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ());
+    }
+
+    /** 在线的其他玩家（按名字排序）。每次调用重查 —— 名单随玩家进出在变。 */
+    private List<Player> menuTargets(Player viewer) {
+        List<Player> list = new ArrayList<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            if (!p.getUniqueId().equals(viewer.getUniqueId())) {
+                list.add(p);
+            }
+        }
+        list.sort(Comparator.comparing(Player::getName));
+        return list;
+    }
+
+    /** 每页人数；0 或负数 = 不分页。 */
+    private int pageSize() {
+        return cfg.playerPageSize > 0 ? cfg.playerPageSize : Integer.MAX_VALUE;
+    }
+
+    private static int pageCount(int total, int size) {
+        return total <= 0 ? 1 : (total - 1) / size + 1;
+    }
+
+    /**
+     * 第二层：列出在线玩家（分页，每项一个按钮）+ 翻页与返回。
+     *
+     * @param gift 从「赠送手上的物品」进来的：点谁就是要把手上的东西送给谁（先私聊确认）
+     */
+    private void sendPlayerMenu(Player player, int page, boolean gift) {
+        try {
+            List<Player> targets = menuTargets(player);
+            int total = targets.size();
+            int size = pageSize();
+            int pages = pageCount(total, size);
+            int current = Math.min(Math.max(1, page), pages);
+            player.sendMessage(Component.text()
+                    .append(Component.text(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
+                            NamedTextColor.AQUA, TextDecoration.BOLD))
+                    .append(menuRule())
+                    .build());
+            if (total == 0) {
+                player.sendMessage(Component.text("  当前没有其他在线玩家。", NamedTextColor.GRAY));
+            } else {
+                StringBuilder info = new StringBuilder("  ");
+                if (size != Integer.MAX_VALUE) {
+                    info.append("第 ").append(current).append('/').append(pages).append(" 页 · ");
+                }
+                info.append("共 ").append(total).append(" 人在线");
+                if (gift) {
+                    ItemStack held = player.getInventory().getItemInMainHand();
+                    // 手上没东西也让看名单（点了会提示），但先说清楚现在送不出什么
+                    info.append(held == null || held.getType().isAir()
+                            ? " · 你手上没有东西" : " · 将送出 " + itemText(held));
+                }
+                player.sendMessage(Component.text(info.toString(), NamedTextColor.GRAY));
+                int from = (current - 1) * size;
+                int to = (int) Math.min((long) total, (long) from + size);
+                for (Player target : targets.subList(from, to)) {
+                    // 把目标名字捕获进闭包，不编码序号 —— 序号会因玩家进出而错位，
+                    // 名字才是身份。执行时按名字重新查。
+                    final String name = target.getName();
+                    player.sendMessage(Component.text()
+                            .append(Component.text(" "))
+                            .append(menuButton(name, NamedTextColor.GREEN, entityHover(target, name),
+                                    p -> {
+                                        if (gift) {
+                                            askGift(p, name, current);
+                                        } else {
+                                            teleportToPlayerByName(p, name, current);
+                                        }
+                                    }))
+                            .append(karmaSuffix(target))
+                            .build());
+                }
+            }
+            TextComponent.Builder nav = Component.text().append(Component.text(" "));
+            if (total > 0 && current > 1) {
+                nav.append(menuButton("上一页", NamedTextColor.AQUA, Component.text("看上一页"),
+                                p -> sendPlayerMenu(p, current - 1, gift)))
+                        .append(Component.text(" "));
+            }
+            if (total > 0 && current < pages) {
+                nav.append(menuButton("下一页", NamedTextColor.AQUA, Component.text("看下一页"),
+                                p -> sendPlayerMenu(p, current + 1, gift)))
+                        .append(Component.text(" "));
+            }
+            nav.append(menuButton("返回", NamedTextColor.GRAY, Component.text("回到主菜单"),
+                    this::openMainMenu));
+            player.sendMessage(nav);
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送玩家列表失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /** 玩家行的悬停：显示那个玩家实体本身（与物品栏里悬停玩家一致）。 */
+    private static HoverEvent<?> entityHover(Player target, String name) {
+        return HoverEvent.showEntity(Key.key("minecraft:player"), target.getUniqueId(),
+                Component.text(name));
+    }
+
+    /** 玩家行后面的好感：AstrBot 还没说过就什么都不显示；本人隐藏了就写明。 */
+    private Component karmaSuffix(Player target) {
+        if (hiddenKarma.contains(target.getUniqueId())) {
+            return Component.text("  已隐藏好感", NamedTextColor.DARK_GRAY);
+        }
+        Integer karma = plugin.karmaOf(target.getName());
+        return karma == null ? Component.empty()
+                : Component.text("  好感 " + karma, karmaColor(karma));
+    }
+
+    /** 好感的颜色：不负是绿的，负了是红的。 */
+    private static NamedTextColor karmaColor(int karma) {
+        return karma >= 0 ? NamedTextColor.GREEN : NamedTextColor.RED;
+    }
+
+    /** 冷却检查。返回 true = 这次点击可以执行。 */
+    private boolean cooldownOk(Player player) {
+        if (cfg.cooldownSec <= 0) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        Long last = lastAction.get(player.getUniqueId());
+        if (last != null && now - last < cfg.cooldownSec * 1000L) {
+            return false;
+        }
+        lastAction.put(player.getUniqueId(), now);
+        return true;
+    }
+
+    /** 一组物品在聊天里的写法：`⌜名字⌝ ×数量`。名字：改过名用它自己的，没改过用物品 ID 的短名。 */
+    private static String itemText(ItemStack stack) {
+        String name = stack.hasData(DataComponentTypes.CUSTOM_NAME)
+                ? PLAIN.serialize(stack.getData(DataComponentTypes.CUSTOM_NAME))
+                : "";
+        if (name.isEmpty()) {
+            name = stack.getType().getKey().getKey();
+        }
+        return "⌜" + name + "⌝ ×" + stack.getAmount();
+    }
+
+    /** 悬停用的那一件：`show_item.count` 上限 99，超了整条消息发不出去 ⇒ 夹到 99。 */
+    private static HoverEvent<?> itemHover(ItemStack stack) {
+        ItemStack shown = stack.clone();
+        shown.setAmount(Math.max(1, Math.min(stack.getAmount(), 99)));
+        return shown.asHoverEvent();
+    }
+
+    /** 展示手上的物品给全服（带悬停详情）。过冷却闸门（全服广播，连点=刷屏）。 */
+    private void showHeldItem(Player player) {
+        if (!cooldownOk(player)) {
+            player.sendMessage(Component.text("展示太频繁，请稍候。", NamedTextColor.RED));
+            return;
+        }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        if (held == null || held.getType().isAir()) {
+            player.sendMessage(Component.text("你手上没有东西。", NamedTextColor.GRAY));
+            return;
+        }
+        Component head = Component.text()
+                .append(Component.text("⌜" + player.getName() + "⌟ ", NamedTextColor.GOLD))
+                .append(Component.text("展示了一件物品  ", NamedTextColor.WHITE))
+                .build();
+        Component body = Component.text(itemText(held), NamedTextColor.AQUA)
+                .hoverEvent(itemHover(held));
+        plugin.getServer().broadcast(head.append(body));
+    }
+
+    /**
+     * 赠送第二层：在名单里点了某个人 → 私聊确认（东西还没动）。
+     *
+     * <p>把此刻手上那一组克隆下来：点「确认赠送」时手上的东西必须还是它（类型、组件、数量都一样），
+     * 变了就不送 —— 名单翻了几页的工夫，玩家可能已经换了手上的东西。
+     */
+    private void askGift(Player player, String targetName, int page) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            player.sendMessage(Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+            sendPlayerMenu(player, page, true);   // 名单变了，顺手重开一页
+            return;
+        }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        if (held == null || held.getType().isAir()) {
+            player.sendMessage(Component.text("你手上没有东西。", NamedTextColor.GRAY));
+            return;
+        }
+        final ItemStack captured = held.clone();
+        player.sendMessage(Component.text()
+                .append(Component.text("把 ", NamedTextColor.GRAY))
+                .append(Component.text(itemText(captured), NamedTextColor.AQUA)
+                        .hoverEvent(itemHover(captured)))
+                .append(Component.text(" 送给 ", NamedTextColor.GRAY))
+                .append(Component.text(targetName, NamedTextColor.GREEN))
+                .append(Component.text("？", NamedTextColor.GRAY))
+                .build());
+        player.sendMessage(Component.text()
+                .append(Component.text(" "))
+                .append(menuButton("确认赠送", NamedTextColor.YELLOW, itemHover(captured),
+                        p -> giveHeldTo(p, targetName, captured)))
+                .append(Component.text("    "))
+                .append(menuButton("取消", NamedTextColor.GRAY, Component.text("东西不会动"),
+                        p -> p.sendMessage(Component.text("已取消，东西没有动。", NamedTextColor.GRAY))))
+                .build());
+    }
+
+    /**
+     * 赠送确认：把确认时看到的那一组从手上转到对方背包，全服播报。对方不用确认。
+     *
+     * <p>任何一步没成（对方下线、手上的东西变了、冷却中）都**什么都不动**并如实私聊。
+     */
+    private void giveHeldTo(Player player, String targetName, ItemStack captured) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            player.sendMessage(Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+            return;
+        }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        // isSimilar 只比类型与组件；数量另比：手上的不能比确认时看到的还少
+        if (held == null || held.getType().isAir() || !held.isSimilar(captured)
+                || held.getAmount() < captured.getAmount()) {
+            player.sendMessage(Component.text("你手上的东西变了，没有送出。", NamedTextColor.RED));
+            return;
+        }
+        if (!cooldownOk(player)) {
+            player.sendMessage(Component.text("赠送太频繁，请稍候。", NamedTextColor.RED));
+            return;
+        }
+        int n = captured.getAmount();
+        held.setAmount(held.getAmount() - n);
+        player.getInventory().setItemInMainHand(held.getAmount() <= 0 ? null : held);
+        ItemStack gift = captured.clone();
+        gift.setAmount(n);
+        // 对方背包满了就掉在他脚边 —— 与 /give 的行为一致，不算失败
+        for (ItemStack drop : target.getInventory().addItem(gift).values()) {
+            target.getWorld().dropItemNaturally(target.getLocation(), drop);
+        }
+        plugin.getServer().broadcast(Component.text()
+                .append(Component.text("⌜" + player.getName() + "⌟ ", NamedTextColor.GOLD))
+                .append(Component.text("把 ", NamedTextColor.WHITE))
+                .append(Component.text(itemText(gift), NamedTextColor.AQUA).hoverEvent(itemHover(gift)))
+                .append(Component.text(" 送给了 ", NamedTextColor.WHITE))
+                .append(Component.text("⌜" + target.getName() + "⌟", NamedTextColor.GOLD))
+                .build());
+    }
+
+    /** 成功播报：「玩家 已传送到 目标」（名字 Aqua，中间那句话 Yellow）。 */
+    private void announceTeleport(Player player, String targetName) {
+        plugin.getServer().broadcast(Component.text()
+                .append(Component.text(player.getName(), NamedTextColor.AQUA))
+                .append(Component.text(" 已传送到 ", NamedTextColor.YELLOW))
+                .append(Component.text(targetName, NamedTextColor.AQUA))
+                .build());
+    }
+
+    /** 传送失败：退冷却（没传成不罚玩家等），如实告知。 */
+    private void teleportFailed(Player player) {
+        lastAction.remove(player.getUniqueId());
+        player.sendMessage(Component.text(
+                "传送没有成功（目标位置加载不出来，或被传送规则拦下）。", NamedTextColor.RED));
+    }
+
+    /**
+     * 传送并如实播报：成功才广播，失败私聊告知。
+     *
+     * <p>必须等 {@code teleportAsync} 的结果 —— 被别的插件取消、目标区块加载不出来都会
+     * 返回 false，不等就广播等于撒谎。回调不保证在主线程 ⇒ 切回 global region 再发消息。
+     */
+    private void teleportAndAnnounce(Player player, Location dest, Component successLine) {
+        player.teleportAsync(dest, PlayerTeleportEvent.TeleportCause.PLUGIN)
+                .thenAccept(ok -> Bukkit.getGlobalRegionScheduler().execute(plugin, () -> {
+                    if (Boolean.TRUE.equals(ok)) {
+                        plugin.getServer().broadcast(successLine);
+                    } else {
+                        teleportFailed(player);
+                    }
+                }))
+                .exceptionally(ex -> {
+                    Bukkit.getGlobalRegionScheduler().execute(plugin, () -> {
+                        plugin.getLogger().warning("NetherLink: 菜单传送出错（" + player.getName() + "）: " + ex);
+                        teleportFailed(player);
+                    });
+                    return null;
+                });
+    }
+
+    /** 传送到某玩家（按名字重查；查不到 = 已下线，顺手重开当前页）。 */
+    private void teleportToPlayerByName(Player player, String targetName, int page) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            player.sendMessage(Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+            sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
+            return;
+        }
+        if (target.getUniqueId().equals(player.getUniqueId())) {
+            return;
+        }
+        if (!cooldownOk(player)) {
+            player.sendMessage(Component.text("传送太频繁，请稍候。", NamedTextColor.RED));
+            return;
+        }
+        teleportAndAnnounce(player, target.getLocation(), Component.text()
+                .append(Component.text(player.getName(), NamedTextColor.AQUA))
+                .append(Component.text(" 已传送到 ", NamedTextColor.YELLOW))
+                .append(Component.text(target.getName(), NamedTextColor.AQUA))
+                .build());
+    }
+
+    /**
+     * 传送到上次死亡点。
+     *
+     * <p>坐标读 {@link Player#getLastDeathLocation()} —— 不给死亡事件加坐标，那会把玩家
+     * 位置流进推群模板与 AI 上下文。{@code Location} 的 world 可能为 null（那份维度没被
+     * 加载），所以按世界名重新解析。
+     */
+    private void teleportToDeath(Player player) {
+        Location loc = player.getLastDeathLocation();
+        // 「没有死亡点记录」只私聊 —— 这是私事
+        if (loc == null) {
+            player.sendMessage(Component.text("没有死亡点记录。", NamedTextColor.RED));
+            return;
+        }
+        World world = loc.getWorld();
+        World resolved = world == null ? null : Bukkit.getWorld(world.getName());
+        if (resolved == null) {
+            player.sendMessage(Component.text("死亡点所在世界已不可用。", NamedTextColor.RED));
+            return;
+        }
+        if (!cooldownOk(player)) {
+            player.sendMessage(Component.text("传送太频繁，请稍候。", NamedTextColor.RED));
+            return;
+        }
+        Location dest = new Location(resolved, loc.getX(), loc.getY(), loc.getZ(),
+                loc.getYaw(), loc.getPitch());
+        teleportAndAnnounce(player, dest, Component.text()
+                .append(Component.text(player.getName(), NamedTextColor.AQUA))
+                .append(Component.text(" 已传送到死亡点", NamedTextColor.YELLOW))
+                .build());
+    }
+
+    /** 玩家退出时清冷却记录。 */
+    void onQuit(Player player) {
+        lastAction.remove(player.getUniqueId());
+    }
+
+    /** 插件停用时清空。 */
+    void clear() {
+        lastAction.clear();
+    }
+}
