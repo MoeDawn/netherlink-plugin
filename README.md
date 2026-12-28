@@ -58,6 +58,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
    ```yaml
    host: "AstrBot机器的IP"
    port: 8765
+   url: ""    # 可选：填整条地址（如 wss://…），写了就不看 host / port
    token: "与 AstrBot 侧 auth_token 完全一致"
    server-name: "survival"    # 本服务器的标识：AstrBot 侧用它区分不同服务器
    wake-prefixes: "ai,助手"    # 唤醒词，以它开头的消息交给 AI
@@ -74,6 +75,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | 配置项 | 说明 |
 |---|---|
 | `host` / `port` | AstrBot 侧监听的 WebSocket 地址与端口 |
+| `url` | 整条连接地址（可选）。面板服只放行 443 出站时填 `wss://你的域名/路径`，经反向代理转到 AstrBot 插件的端口；留空则按 `host` / `port` 连 `ws://host:port/ws`。写了它就不看 `host` / `port` |
 | `token` | 握手鉴权密钥，两侧必须一致 |
 | `server-name` | 本服务器的**身份**，握手时上报。AstrBot 侧用它区分各台服务器。它**不是**显示名 |
 | `wake-prefixes` | 游戏内唤醒词（逗号分隔）。以唤醒词开头的消息交给 AI |
@@ -101,6 +103,39 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 
 **键名与默认值与 Fabric / NeoForge 端的 `config/netherlink.json` 逐字对齐**——
 换端时配置直接照搬。
+
+---
+
+## 连不上 AstrBot 时怎么排查
+
+从 Paper 0.1.6 / Fabric 0.0.7 / NeoForge 0.0.5 起，这些原因和办法插件会直接写在日志里，下表供对照。原始报错在日志里 `连接 AstrBot 失败（…）:` 的后面：
+
+| 日志里出现 | 意思 | 怎么办 |
+|---|---|---|
+| `HttpConnectTimeoutException: HTTP connect timed out` | TCP 根本连不上：端口被拦（面板服常只放行 443 出站）、防火墙或安全组没开 | 改走 `url`（`wss://`，443 端口）；或让机房 / 云厂商放行端口 |
+| `ConnectException: Connection refused` | 连到了那台机器，但端口上没人听 | AstrBot 插件没在监听：查 AstrBot 侧 `ws_ports`、容器端口映射 |
+| `HTTP/1.1 header parser received no bytes` | 拿明文 `ws://` 去连了加密端口（443） | 改用 `wss://` |
+| `SSLHandshakeException` | 证书不被信任：自签名证书，或地址写了 IP 而证书签给域名 | 用正规证书；`url` 里写域名 |
+| `403` / `404`、`WebSocketHandshakeException` | 连到了网页服务，但路径不对 | 检查反向代理：路径要转到 AstrBot 插件端口上的 `/ws` |
+| 启动时 `配置提醒：…` | `host` / `token` / `server-name` 还是默认值 | 按提醒改配置 |
+| `与 AstrBot 的连接关闭: 4001`（4003 / 4004 / 4009 同理） | 连上后被 AstrBot 断开：token 不对、端口分给了另一台服、server-name 重复、心跳超时 | 按日志里跟着的那句说明改 |
+| 启动时 `配置无效（url 必须…` | `url` 不是以 `ws://` / `wss://` 开头，或 `host` 为空 | 按日志里的提示改配置 |
+| `已连接 AstrBot` 之后马上被断开 | 握手通了，token 不对 | 两边的 `token` / `auth_token` 改成一样 |
+
+**面板服走 443 的做法**（反向代理每台 MC 服一条，以 Nginx / 1Panel 为例）：
+
+```nginx
+location ^~ /netherlink/8765/ {
+    proxy_pass http://127.0.0.1:8765/;     # 末尾的 / 不能少：把 /netherlink/8765/ws 换成 /ws
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;   # WebSocket 升级头要转过去
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 300s;
+}
+```
+
+然后配置里填 `url: "wss://你的域名/netherlink/8765/ws"`（8760 的服把两处 8765 换成 8760）。证书必须是浏览器不报警的正规证书。
 
 ---
 

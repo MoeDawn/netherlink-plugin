@@ -5,6 +5,7 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -53,14 +54,23 @@ public final class AstrBotWsClient implements WebSocket.Listener {
     private final AtomicBoolean reconnectScheduled = new AtomicBoolean(false);
     /** 心跳任务只起一次；重连后它继续对当前 socket 工作。 */
     private final AtomicBoolean heartbeatStarted = new AtomicBoolean(false);
+    /** 连续失败几次了；连上后清零。 */
+    private int failures;
+    /** 上一次打过的完整说明：一样的原因不再重复打。 */
+    private String lastExplain;
+    /** 还没改过的默认配置（启动时算好，第一次连接失败时一并打出来）。 */
+    private final java.util.List<String> configHints;
 
     /** 指令 id -> 发出时间，用于超时兜底与防重复回执。 */
     private final Map<String, Long> pendingCommands = new ConcurrentHashMap<>();
 
-    public AstrBotWsClient(NetherLinkPlugin plugin, String host, int port, String token) {
+    /** @param uri 由 {@link WsAddress#resolve} 解析好的地址（{@code ws://} 或 {@code wss://}）。 */
+    public AstrBotWsClient(NetherLinkPlugin plugin, URI uri, String token,
+                           java.util.List<String> configHints) {
         this.plugin = plugin;
         this.token = token;
-        this.uri = URI.create("ws://" + host + ":" + port + "/ws");
+        this.configHints = configHints;
+        this.uri = uri;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     }
 
@@ -117,7 +127,7 @@ public final class AstrBotWsClient implements WebSocket.Listener {
                 .whenComplete((ws, err) -> {
                     if (err != null) {
                         connecting.set(false);
-                        plugin.getLogger().warning("连接 AstrBot 失败: " + err.getMessage());
+                        logConnectFailure(err);
                         scheduleReconnect();
                         return;
                     }
@@ -130,6 +140,9 @@ public final class AstrBotWsClient implements WebSocket.Listener {
                     }
                     socket = ws;
                     retryDelay = 3; // 连上后重置退避
+                    int failedBefore = failures;
+                    failures = 0;
+                    lastExplain = null;
                     if (ws.isOutputClosed() || ws.isInputClosed()) {
                         // 回调可能早于这里执行：连接在登记之前就被对端关了。
                         // 不检查的话会把一个死 socket 留在字段里。
@@ -162,7 +175,8 @@ public final class AstrBotWsClient implements WebSocket.Listener {
                             }
                         });
                     }
-                    plugin.getLogger().info("已连接 AstrBot，握手已发送");
+                    plugin.getLogger().info("已连接 AstrBot，握手已发送"
+                            + (failedBefore > 0 ? "（之前连续失败 " + failedBefore + " 次）" : ""));
                     startHeartbeat();
                     connecting.set(false);
                 });
@@ -182,10 +196,43 @@ public final class AstrBotWsClient implements WebSocket.Listener {
         }
         socket = null;
         connecting.set(false);
-        plugin.getLogger().warning(
-                "与 AstrBot 的连接失败，准备重连: " + cause.getMessage());
+        plugin.getLogger().warning("与 AstrBot 的连接失败，准备重连: " + described(cause));
         closeQuietly(ws);
         scheduleReconnect();
+    }
+
+    /**
+     * 连接失败：第一次、以及原因变了的时候打完整说明（是什么问题、怎么办），之后每次只打一行带次数的
+     * 短日志，免得每 10 秒刷一屏同一段话。原因与办法的措辞在 WsFailure 里（三端逐字相同）。
+     */
+    private void logConnectFailure(Throwable err) {
+        failures++;
+        String why = WsFailure.explain(err, uri);
+        String head = "连接 AstrBot 失败（" + uri + "，第 " + failures + " 次，稍后自动重试）";
+        if (why == null) {
+            plugin.getLogger().warning(head + ": " + err);
+        } else if (!why.equals(lastExplain)) {
+            lastExplain = why;
+            plugin.getLogger().warning(head + ": " + why);
+            for (String hint : configHints) {
+                plugin.getLogger().warning("    配置提醒：" + hint);
+            }
+        } else {
+            plugin.getLogger().warning(head + "，原因同上一条（" + WsFailure.label(err) + "）");
+        }
+    }
+
+    /** 把翻译出来的原因接在原始报错后面；认不出来就只有原始报错。 */
+    private String described(Throwable error) {
+        String raw = error.getMessage();
+        String why = WsFailure.explain(error, uri);
+        return (raw == null ? error.toString() : raw) + (why == null ? "" : "。" + why);
+    }
+
+    /** 关闭码的解释，前面带句号；不认识的码是空串。 */
+    private static String closeNote(int statusCode) {
+        String why = WsFailure.explainClose(statusCode);
+        return why == null ? "" : "。" + why;
     }
 
     private void scheduleReconnect() {
@@ -304,7 +351,7 @@ public final class AstrBotWsClient implements WebSocket.Listener {
 
     @Override
     public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
-        plugin.getLogger().warning("与 AstrBot 的连接关闭: " + statusCode + " " + reason);
+        plugin.getLogger().warning("与 AstrBot 的连接关闭: " + statusCode + " " + reason + closeNote(statusCode));
         if (socket != ws) {
             return null; // 陈旧连接的关闭，与当前连接无关
         }
@@ -317,7 +364,7 @@ public final class AstrBotWsClient implements WebSocket.Listener {
     public void onError(WebSocket ws, Throwable error) {
         // 🔴 以前这里只打日志。AstrBot 重启时 TCP 被 RST，JDK 只回调 onError、
         //    不回调 onClose —— 不在这里排重连，客户端就永久断连。
-        plugin.getLogger().warning("WS 错误: " + error.getMessage());
+        plugin.getLogger().warning("WS 错误: " + described(error));
         if (socket != ws) {
             closeQuietly(ws);
             return; // 陈旧连接的错误，与当前连接无关

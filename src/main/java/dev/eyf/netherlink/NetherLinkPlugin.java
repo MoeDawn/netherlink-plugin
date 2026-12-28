@@ -62,18 +62,33 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         menuFlow.load(getConfig());
         menuFlow.loadData();          // 谁隐藏了自己的好感（menu-data.yml）
 
+        String url = getConfig().getString("url", "");
         String host = getConfig().getString("host", "127.0.0.1");
         int port = getConfig().getInt("port", 8765);
         String token = getConfig().getString("token", "change-me");
 
-        wsClient = new AstrBotWsClient(this, host, port, token);
-        wsClient.connect();
+        // 地址怎么定在 WsAddress 里（三端逐字相同）：url 优先，没填才按 host / port 拼。
+        // 配置写错时**不连、不重试**，把原因明说在启动日志里 —— 重试一百次也不会变成合法地址。
+        java.util.List<String> hints = WsFailure.untouched(url, host, token, serverName);
+        for (String hint : hints) {
+            getLogger().warning("NetherLink 配置提醒：" + hint);
+        }
+        WsAddress.Result address = WsAddress.resolve(url, host, port);
+        if (address.valid()) {
+            wsClient = new AstrBotWsClient(this, address.uri, token, hints);
+            wsClient.connect();
+        } else {
+            wsClient = null;
+            getLogger().severe("NetherLink: 配置无效（" + address.error
+                    + "），不连接 AstrBot。url 要以 ws:// 或 wss:// 开头，留空则按 host / port 连");
+        }
 
         Bukkit.getPluginManager().registerEvents(this, this);
         // 过期清理：确认卡点不点都不能让 steps + ItemStack 克隆永久驻留。
         Bukkit.getAsyncScheduler().runAtFixedRate(this, t -> pruneExpiredPending(),
                 60, 60, java.util.concurrent.TimeUnit.SECONDS);
-        getLogger().info("NetherLink MC 端已启用，目标 AstrBot: " + host + ":" + port);
+        getLogger().info("NetherLink MC 端已启用，目标 AstrBot: "
+                + (address.valid() ? address.uri : "（配置无效，未连接）"));
     }
 
     @Override
@@ -106,38 +121,33 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             try {
                 Files.writeString(file.toPath(), """
                         # NetherLink MC 端配置
-                        # AstrBot 插件监听的 WebSocket 地址
+                        # AstrBot 的地址和端口（AstrBot 侧 ws_ports 里的一个端口）
                         host: "127.0.0.1"
-                        # AstrBot 插件监听的 WebSocket 端口，对应 AstrBot 侧 ws_ports 里的一个
                         port: 8765
-                        # 必须与 AstrBot 插件配置的 auth_token 一致
+                        # 可选：整条连接地址，填了就不看上面的 host 和 port。
+                        # 面板服（如简幻欢）只放行 443 时用它，走 wss:// 经反向代理，例：
+                        # url: "wss://astrbot.example.com/netherlink/8765/ws"
+                        url: ""
+                        # 必须与 AstrBot 侧的 auth_token 一致
                         token: "change-me"
-                        # 本服务器的标识（握手时上报，供 AstrBot 区分服务器）
-                        # 注意：显示名不在本端控制 —— QQ 群前缀、模板 {server}、
-                        # AI 上下文里的服务器名统一由 AstrBot 插件的 ws_ports
-                        # （冒号前那段）决定
+                        # 本服的标识，多台服时每台要不一样（显示名不在这里改）
                         server-name: "mc"
-                        # 游戏内机器人唤醒词（逗号分隔）。以唤醒词开头的消息交给 AI
+                        # 游戏内唤醒词，逗号分隔
                         wake-prefixes: "ai,助手"
-                        # ---- 本地菜单（不经 AstrBot，全在 MC 端完成）----
-                        # 总开关。关掉后触发词不生效，那条话照常作为聊天上报
+                        # ---- 本地菜单（不经 AstrBot）----
+                        # 总开关
                         menu-enable: true
-                        # 触发词（逗号分隔）。**整条消息**等于其中之一才触发
-                        # （唤醒词是「前缀匹配」，两者语义不同）
-                        # 英文触发词不分大小写
+                        # 触发词，逗号分隔；整条消息等于其中之一才触发
                         menu-triggers: "\u83dc\u5355,menu,\u30e1\u30cb\u30e5\u30fc"
-                        # 菜单抬头与三个菜单项的名字
                         menu-title: "\u2726 \u83dc\u5355 \u2726"
                         menu-item-teleport-player: "\u4f20\u9001\u5230\u73a9\u5bb6"
                         menu-item-teleport-death: "\u4f20\u9001\u5230\u6b7b\u4ea1\u70b9"
-                        # 第三项:把手上的物品展示给全服(带悬停详情)
                         menu-item-show-item: "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1"
-                        # 菜单动作冷却（秒）：传送与「展示手上物品」共用。
-                        # 展示是全服广播，连点会刷屏。0 = 无冷却
+                        # 传送、展示、赠送共用的冷却（秒），0 = 无冷却
                         menu-teleport-cooldown: 3
-                        # \u73a9\u5bb6\u5217\u8868\u6bcf\u9875\u51e0\u4eba\uff080 \u6216\u8d1f\u6570 = \u4e0d\u5206\u9875\uff09
+                        # 玩家列表每页几人，0 = 不分页
                         menu-player-page-size: 8
-                        # 第四项:把手上的物品整组送给在线的某个玩家(全服播报,对方不用确认)
+                        # 「赠送手上的物品」的开关
                         menu-gift-enable: true
                         menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
                         """);
@@ -155,7 +165,13 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     // MC -> QQ 事件上报（异步线程执行网络发送）
     // ------------------------------------------------------------------
     private void report(JsonObject payload) {
-        Bukkit.getAsyncScheduler().runNow(this, t -> wsClient.send(payload.toString()));
+        // url 配置无效时 wsClient 是 null：这条消息丢掉即可，别在异步线程上抛空指针
+        Bukkit.getAsyncScheduler().runNow(this, t -> {
+            AstrBotWsClient c = wsClient;
+            if (c != null) {
+                c.send(payload.toString());
+            }
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -2351,6 +2367,11 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         // 两边一起把「执行异常」伪装成了成功——玩家白扣好感还被告知「指令已执行」。
         o.addProperty("ok", ok);
         o.addProperty("output", output);
-        Bukkit.getAsyncScheduler().runNow(this, t -> wsClient.send(o.toString()));
+        Bukkit.getAsyncScheduler().runNow(this, t -> {
+            AstrBotWsClient c = wsClient;
+            if (c != null) {
+                c.send(o.toString());
+            }
+        });
     }
 }
