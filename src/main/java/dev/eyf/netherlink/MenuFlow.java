@@ -60,8 +60,9 @@ import org.bukkit.inventory.ItemStack;
  * 对方不用确认，背包满了掉在他脚边。
  *
  * <p>按钮有三种音效（2026-12-28，{@code menu-sound-click / success / fail}）：点按钮「咔」一声；办成了（传送成功、
- * 展示成功、送出去了、末影箱打开）有成功音；没办成（太频繁、对方已下线、手上没东西……）有失败音。取消赠送、
- * 隐藏 / 公开好感这类中性操作只有点击音。配置里填声音 ID 或 Paper 的大写名都行（见 {@link SoundId}），填空 = 不响；
+ * 展示成功、送出去了、末影箱打开、确认卡办成了）有成功音；没办成（太频繁、对方已下线、手上没东西……、确认卡被拒）
+ * 有失败音。取消赠送、确认卡的「取消」、隐藏 / 公开好感这类中性操作只有点击音。AstrBot 发来的确认卡也用这三个
+ * （主类的 {@code cardSound}）。配置里填声音 ID 或 Paper 的大写名都行（见 {@link SoundId}），填空 = 不响；
  * 放音效要在玩家自己所在的线程上（Folia），所以交给玩家的调度器，最多晚一拍。
  */
 final class MenuFlow {
@@ -382,7 +383,7 @@ final class MenuFlow {
         player.sendMessage(line);
     }
 
-    /** 点按钮、成功、失败三种音效（配置里填空的不响）。队伍菜单也用这三个。 */
+    /** 点按钮、成功、失败三种音效（配置里填空的不响）。队伍菜单和 AstrBot 的确认卡也用这三个。 */
     void playClick(Player player) {
         playSound(player, cfg.clickSound);
     }

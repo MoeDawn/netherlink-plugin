@@ -1655,11 +1655,23 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                             //      · 有这一行但业务没跑 ⇒ 回调没绑定/被丢（服务端问题）
                             getLogger().info("NetherLink: 收到卡片点击 | 玩家="
                                     + ((org.bukkit.entity.Player) audience).getName());
+                            cardSound(true, p -> menuFlow.playClick(p), (Player) audience);
                             Bukkit.getGlobalRegionScheduler().execute(this, action);
                         },
                         opts -> opts
                                 .uses(net.kyori.adventure.text.event.ClickCallback.UNLIMITED_USES)
                                 .lifetime(java.time.Duration.ofHours(1))));
+    }
+
+    /**
+     * 确认卡这一路的音效（2026-12-28，与本地菜单同三种）：点按钮先「咔」一声，办成了 / 没办成在结果处再响。
+     * {@code audible} 传 false 就不响 —— AstrBot 直接执行（没发过卡）的那一路不该出声；菜单没起来时也不响。
+     * 真放音在 {@link MenuFlow#playClick} 那边交给玩家自己的调度器，这里在哪个线程上调都行。
+     */
+    private void cardSound(boolean audible, java.util.function.Consumer<Player> sound, Player player) {
+        if (audible && menuFlow != null) {
+            sound.accept(player);
+        }
     }
 
     /**
@@ -1684,6 +1696,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
             String msg = usedActions.containsKey(token)
                     ? "这条确认已经处理过了。"
                     : "确认已失效，请重新发起。本次没有扣任何东西。";
+            cardSound(true, p -> menuFlow.playFail(p), player);
             player.sendMessage(net.kyori.adventure.text.Component.text(
                     msg, net.kyori.adventure.text.format.NamedTextColor.RED));
             return;
@@ -1701,6 +1714,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
      */
     private void executePending(Player player, Pending pending, int token, boolean silent) {
         java.util.function.Consumer<String> tell = msg -> {
+            cardSound(!silent, p -> menuFlow.playFail(p), player);
             if (!silent) {
                 player.sendMessage(net.kyori.adventure.text.Component.text(
                         msg, net.kyori.adventure.text.format.NamedTextColor.RED));
@@ -1835,9 +1849,11 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                     return;
                 }
             }
+            cardSound(!silent, p -> menuFlow.playSuccess(p), player);
             reportActionResult(token, player.getName(), true, "");
         } catch (Exception e) {
             getLogger().warning("NetherLink: 执行 steps 失败（" + player.getName() + "）: " + e);
+            cardSound(!silent, p -> menuFlow.playFail(p), player);
             reportActionResult(token, player.getName(), false, "执行异常：" + e.getMessage());
         }
     }
