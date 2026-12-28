@@ -10,6 +10,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -53,6 +54,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     // 来自 AstrBot 的确认卡同样走点击回调（见下方确认卡一节），不经过计分板。
     private MenuFlow menuFlow;
 
+    // ---- 组队（本地菜单的一项，2026-12-28）：规则与文案在 TeamData（三端逐字相同），界面在 TeamFlow ----
+    private TeamFlow teamFlow;
+
     @Override
     public void onEnable() {
         saveDefaultConfig();
@@ -61,6 +65,15 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         menuFlow = new MenuFlow(this);
         menuFlow.load(getConfig());
         menuFlow.loadData();          // 谁隐藏了自己的好感（menu-data.yml）
+
+        teamFlow = new TeamFlow(this);
+        teamFlow.load(getConfig());
+        teamFlow.loadData();          // 队伍（team-data.yml）；顺手把队伍镜像到记分板，给成员名字上色
+        teamFlow.setLabel(menuFlow.config().itemTeam);
+        teamFlow.setMainMenu(menuFlow::openMainMenu);
+        if (teamFlow.enabled()) {
+            menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
+        }
 
         String url = getConfig().getString("url", "");
         String host = getConfig().getString("host", "127.0.0.1");
@@ -95,6 +108,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     public void onDisable() {
         if (menuFlow != null) {
             menuFlow.clear();
+        }
+        if (teamFlow != null) {
+            teamFlow.clear();         // 撤掉记分板上的颜色镜像，不留一服带颜色的名字
         }
         if (wsClient != null) {
             wsClient.shutdown();
@@ -150,6 +166,14 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # 「赠送手上的物品」的开关
                         menu-gift-enable: true
                         menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
+                        # ---- 组队（本地菜单，不经 AstrBot）----
+                        menu-item-team: "\u7ec4\u961f"
+                        team-enable: true
+                        team-max-size: 20
+                        team-max-teams: 20
+                        team-pvp-default: true
+                        team-name-color: true
+                        team-default-name: "\u76f8\u4eb2\u76f8\u7231\u4e00\u5bb6\u4eba"
                         """);
             } catch (Exception e) {
                 getLogger().warning("写入默认配置失败: " + e.getMessage());
@@ -216,6 +240,22 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         report(o);
         // 问一声好感：本地菜单要显示（AstrBot 答一条 karma_update）
         queryKarma(java.util.List.of(event.getPlayer().getName()));
+        // 组队：记下现在的名字。队伍数据只在 global region 线程上改
+        Player joined = event.getPlayer();
+        if (teamFlow != null) {
+            Bukkit.getGlobalRegionScheduler().execute(this, () -> teamFlow.onJoin(joined));
+        }
+    }
+
+    /**
+     * 队内 PVP 关着时，队员打队员的伤害取消（近战、箭 / 三叉戟 / 药水都算；只拦队员之间，
+     * 不影响打别人）。这个事件在受害者所在的 region 线程上 —— TeamFlow 里只读一份不可变的视图。
+     */
+    @EventHandler(ignoreCancelled = true)
+    public void onEntityDamage(EntityDamageByEntityEvent event) {
+        if (teamFlow != null && teamFlow.blocksPvp(event)) {
+            event.setCancelled(true);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -226,6 +266,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         if (menuFlow != null) {
             menuFlow.onQuit(event.getPlayer());
+        }
+        if (teamFlow != null) {
+            teamFlow.onQuit(event.getPlayer());
         }
         karmaByName.remove(event.getPlayer().getName().toLowerCase(java.util.Locale.ROOT));
         JsonObject o = new JsonObject();

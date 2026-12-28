@@ -38,7 +38,8 @@ import org.bukkit.inventory.ItemStack;
  *
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词<b>整条相等</b>
  * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
- * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；最下面一行是自己的好感
+ * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；主类接了 TeamFlow 时再多一项
+ * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；最下面一行是自己的好感
  * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
  * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
  *
@@ -67,6 +68,7 @@ final class MenuFlow {
         String itemTeleportDeath = "传送到死亡点";
         String itemShowItem = "展示手上的物品";
         String itemGift = "赠送手上的物品";
+        String itemTeam = TeamData.Text.DEFAULT_LABEL;
         boolean giftEnable = true;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
@@ -78,6 +80,7 @@ final class MenuFlow {
     private static final String DEFAULT_ITEM_TELEPORT_DEATH = "传送到死亡点";
     private static final String DEFAULT_ITEM_SHOW_ITEM = "展示手上的物品";
     private static final String DEFAULT_ITEM_GIFT = "赠送手上的物品";
+    private static final String DEFAULT_ITEM_TEAM = TeamData.Text.DEFAULT_LABEL;
     private static final int DEFAULT_PLAYER_PAGE_SIZE = 8;
 
     private final MenuConfig cfg = new MenuConfig();
@@ -91,10 +94,18 @@ final class MenuFlow {
     /** 存盘的版本号：每改一次隐藏名单加一。晚到的旧写靠它放弃，不让旧名单盖掉新的。 */
     private volatile int dataVersion;
 
+    /** 主菜单「组队」按钮点了去哪。没接（功能关着、或 TeamFlow 没建）就不显示这个按钮。 */
+    private Consumer<Player> teamOpener;
+
     private final NetherLinkPlugin plugin;
 
     MenuFlow(NetherLinkPlugin plugin) {
         this.plugin = plugin;
+    }
+
+    /** 接上「组队」按钮：TeamFlow 建好后由主类调用，不调就不显示。 */
+    void setTeamOpener(Consumer<Player> opener) {
+        this.teamOpener = opener;
     }
 
     MenuConfig config() {
@@ -111,6 +122,7 @@ final class MenuFlow {
         cfg.itemShowItem = text(c, "menu-item-show-item", DEFAULT_ITEM_SHOW_ITEM);
         cfg.giftEnable = c.getBoolean("menu-gift-enable", true);
         cfg.itemGift = text(c, "menu-item-gift", DEFAULT_ITEM_GIFT);
+        cfg.itemTeam = text(c, "menu-item-team", DEFAULT_ITEM_TEAM);
         cfg.cooldownSec = c.getLong("menu-teleport-cooldown", 3L);
         cfg.playerPageSize = c.getInt("menu-player-page-size", DEFAULT_PLAYER_PAGE_SIZE);
     }
@@ -227,6 +239,14 @@ final class MenuFlow {
                         .append(menuButton(cfg.itemGift, NamedTextColor.YELLOW,
                                 Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
                                 p -> sendPlayerMenu(p, 1, true)))
+                        .build());
+            }
+            if (teamOpener != null) {
+                // 第五项：组队。只是入口，点进去的全在 TeamFlow
+                player.sendMessage(Component.text()
+                        .append(Component.text(" "))
+                        .append(menuButton(cfg.itemTeam, NamedTextColor.BLUE,
+                                Component.text(TeamData.Text.H_TEAM_BUTTON), teamOpener))
                         .build());
             }
             sendKarmaLine(player);

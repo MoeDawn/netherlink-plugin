@@ -2,6 +2,28 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
+## v0.1.7
+
+NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
+
+### 新增
+
+- **本地菜单可以组队了**。主菜单多一项「组队」：自己建队伍（起名字、选 8 种颜色之一）、加入别人的队伍、邀请在线玩家（**所有队员都能邀请**，60 秒内有效）。队长能转让队长、任命 / 取消管理员、改队伍名字和颜色、解散队伍；队长和管理员能开关队内 PVP、开关加入、移出成员。同队的人名字会变成队伍颜色。全在 MC 端完成，不经 AstrBot、不花好感。
+  （本轮三端同发：Paper 0.1.7 / Fabric 0.0.8 / NeoForge 0.0.6）
+- 建队伍、改名字、改颜色走**原版的对话框**（1.21.6 加入）：弹出的窗口里输名字、点颜色。
+- 队内 PVP **默认开**（能打队友）；关掉后队员之间打不到，动手的人会收到一句提示。
+- 「关闭加入」后别人不能自己加入，队员也邀请不了人；只有队长一个人的队伍照常存在、照常能被加入。
+
+### 配置
+
+- 新增 `menu-item-team`、`team-enable`、`team-max-size`、`team-max-teams`、`team-pvp-default`、`team-name-color`、
+  `team-default-name`，默认值与说明见 README。**已有的配置文件不会自动长出这几项**：缺的按默认值生效，想改就手动加上。
+- 队伍数据存在 `plugins/netherlink/team-data.yml`（按玩家 UUID，重启不丢）；邀请只记在内存里，重启清空。
+
+### 说明
+
+- 连接方式没变：`url` 留空就按 `host` / `port` 连，面板服只放行 443 时填 `wss://` 地址（见 README「连不上 AstrBot 时怎么排查」）。
+
 ## v0.1.6
 
 NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
