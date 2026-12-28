@@ -71,6 +71,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         teamFlow.loadData();          // 队伍（team-data.yml）；顺手把队伍镜像到记分板，给成员名字上色
         teamFlow.setLabel(menuFlow.config().itemTeam);
         teamFlow.setMainMenu(menuFlow::openMainMenu);
+        teamFlow.setSounds(menuFlow::playClick, menuFlow::playSuccess, menuFlow::playFail);
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
         }
@@ -166,6 +167,15 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # 「赠送手上的物品」的开关
                         menu-gift-enable: true
                         menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
+                        # 主菜单「末影箱」那一项的名字
+                        menu-item-ender-chest: "\u672b\u5f71\u7bb1"
+                        # 不要末影箱那一项就改 false
+                        menu-ender-chest-enable: true
+                        # 三个音效：点按钮 / 成功 / 失败；填空 = 不响
+                        # 可填声音 ID，或 Paper 那种大写名
+                        menu-sound-click: "minecraft:ui.button.click"
+                        menu-sound-success: "minecraft:entity.experience_orb.pickup"
+                        menu-sound-fail: "minecraft:block.vault.reject_rewarded_player"
                         # ---- 组队（本地菜单，不经 AstrBot）----
                         menu-item-team: "\u7ec4\u961f"
                         team-enable: true

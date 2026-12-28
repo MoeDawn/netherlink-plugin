@@ -90,6 +90,13 @@ final class TeamFlow {
     };
     /** 「组队」两个字：就是主菜单那个按钮的配置值，由主类交进来（默认值见 TeamData.Text）。 */
     private String label = TeamData.Text.DEFAULT_LABEL;
+    /** 三种音效（都是 MenuFlow 的）：点按钮、办成了、没办成。主类接上；没接就不响。 */
+    private Consumer<Player> clickSound = p -> {
+    };
+    private Consumer<Player> successSound = p -> {
+    };
+    private Consumer<Player> failSound = p -> {
+    };
 
     TeamFlow(NetherLinkPlugin plugin) {
         this.plugin = plugin;
@@ -113,6 +120,13 @@ final class TeamFlow {
         if (label != null && !label.isBlank()) {
             this.label = label;
         }
+    }
+
+    /** 接上菜单的三种音效。 */
+    void setSounds(Consumer<Player> click, Consumer<Player> success, Consumer<Player> fail) {
+        this.clickSound = click;
+        this.successSound = success;
+        this.failSound = fail;
     }
 
     /** 读 {@code team-*} 键：缺项、类型不对一律用默认值（与另两端口径一致）。 */
@@ -509,7 +523,7 @@ final class TeamFlow {
     private void doInvite(Player player, String targetName) {
         Player target = Bukkit.getPlayerExact(targetName);
         if (target == null || !target.isOnline()) {
-            player.sendMessage(red(TeamData.Text.gone(targetName)));
+            sendFail(player, red(TeamData.Text.gone(targetName)));
             return;
         }
         TeamData.Result r = data.invite(player.getUniqueId(), target.getUniqueId(), target.getName(),
@@ -645,7 +659,7 @@ final class TeamFlow {
         }
         String problem = TeamData.nameProblem(raw);
         if (problem != null) {
-            p.sendMessage(red(problem));
+            sendFail(p, red(problem));
             showCreateDialog(p);        // 名字不行就让他再输一次，别的什么都不用重填
             return;
         }
@@ -690,6 +704,7 @@ final class TeamFlow {
 
     /** 操作者一句话；要单独通知的人一句话；其余在线队员一句通知（不重复发给前者）。 */
     private void deliver(Player actor, TeamData.Result r) {
+        (r.ok ? successSound : failSound).accept(actor);
         actor.sendMessage(Component.text(r.message, r.ok ? NamedTextColor.GREEN : NamedTextColor.RED));
         if (r.to != null) {
             Player x = Bukkit.getPlayer(r.to);
@@ -945,6 +960,12 @@ final class TeamFlow {
         return Component.text(text, NamedTextColor.RED);
     }
 
+    /** 没办成的提示：一句话 + 失败音。 */
+    private void sendFail(Player player, Component line) {
+        failSound.accept(player);
+        player.sendMessage(line);
+    }
+
     /** 带点击回调的按钮，悬停显示一段文字（与 MenuFlow 的按钮同一套写法）。 */
     private Component button(String label, TextColor color, Component hover, Consumer<Player> action) {
         return Component.text()
@@ -955,6 +976,7 @@ final class TeamFlow {
                     if (!(audience instanceof Player clicker)) {
                         return;
                     }
+                    clickSound.accept(clicker);
                     // 回调不保证在主线程（Paper 从网络包处理时调）⇒ 切到 global region 线程
                     Bukkit.getGlobalRegionScheduler().execute(plugin, () -> action.accept(clicker));
                 }, opts -> opts

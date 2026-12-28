@@ -2,6 +2,17 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
+## 未发版
+
+### 新增
+
+- **主菜单可以打开自己的末影箱**。多一项「末影箱」，点一下弹出原版的末影箱界面，里面就是你自己放进去的东西，走到哪都能开。不设冷却、不花好感、不看权限；不想让人用就把 `menu-ender-chest-enable` 改成 `false`。
+- **菜单按钮有声音了**。点按钮「咔」一声；传送成功、展示成功、东西送出去了、末影箱打开，有成功音；太频繁、对方已下线、手上没东西、队伍满了这类没办成的，有失败音。取消赠送、隐藏 / 公开好感只有点击音。三个音效都能在配置里换，填空就不响。
+
+### 配置
+
+- 新增 `menu-item-ender-chest`、`menu-ender-chest-enable`、`menu-sound-click`、`menu-sound-success`、`menu-sound-fail`，默认值与说明见 README。音效填声音 ID 或 Paper 那种大写名都行。**已有的配置文件不会自动长出这几项**：缺的按默认值生效，想改就手动加上。
+
 ## v0.1.8
 
 NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
