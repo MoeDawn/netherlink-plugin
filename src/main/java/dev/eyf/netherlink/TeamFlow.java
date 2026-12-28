@@ -555,7 +555,7 @@ final class TeamFlow {
     // ------------------------------------------------------------------
 
     /**
-     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 八个颜色按钮 + 取消。点哪个颜色就用输入框里的名字建队。
+     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 取消。点哪个颜色就用输入框里的名字建队。
      * 回调不保证在主线程 ⇒ 切 global region；玩家按 UUID 重查。
      */
     private void showCreateDialog(Player player) {
@@ -585,7 +585,7 @@ final class TeamFlow {
         player.showDialog(dialog(TeamData.Text.RENAME, TeamData.Text.D_RENAME_BODY, t.name, actions));
     }
 
-    /** 「改队伍颜色」对话框：八个颜色按钮 + 取消，没有输入框。 */
+    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 取消，没有输入框。 */
     private void showRecolorDialog(Player player) {
         TeamData.Team t = data.teamOf(player.getUniqueId());
         if (t == null) {
@@ -603,13 +603,14 @@ final class TeamFlow {
                         .body(List.of(DialogBody.plainMessage(
                                 Component.text(TeamData.Text.D_RECOLOR_BODY, NamedTextColor.GRAY))))
                         .build())
-                .type(DialogType.multiAction(actions, cancelButton(), 2)));
+                .type(DialogType.multiAction(actions, cancelButton(), TeamData.DIALOG_COLUMNS)));
         player.showDialog(d);
     }
 
-    /** 一个颜色按钮：字就是那个颜色，点了带着输入框里的值回到服务端。 */
+    /** 一个颜色按钮：前面的色块是那个颜色、字是正常颜色（深色当字色看不清），点了带着输入框里的值回到服务端。 */
     private ActionButton colorButton(TeamData.TeamColor color, Consumer<String> onPicked) {
-        return ActionButton.builder(Component.text(color.label, TextColor.color(color.rgb)))
+        return ActionButton.builder(Component.text(TeamData.COLOR_SWATCH, TextColor.color(color.rgb))
+                .append(Component.text(color.label)))
                 .action(DialogAction.customClick((response, audience) -> {
                     String raw = response.getText(TeamData.Text.DIALOG_NAME_KEY);
                     Bukkit.getGlobalRegionScheduler().execute(plugin, () -> onPicked.accept(raw));
@@ -617,7 +618,7 @@ final class TeamFlow {
                 .build();
     }
 
-    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮两列 + 取消。 */
+    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 取消。 */
     private Dialog dialog(String title, String body, String initial, List<ActionButton> actions) {
         return Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(title, NamedTextColor.GOLD))
@@ -629,7 +630,7 @@ final class TeamFlow {
                                 .initial(initial)
                                 .build()))
                         .build())
-                .type(DialogType.multiAction(actions, cancelButton(), 2)));
+                .type(DialogType.multiAction(actions, cancelButton(), TeamData.DIALOG_COLUMNS)));
     }
 
     /** 底部那个「取消」：不带动作，点了只关对话框。 */

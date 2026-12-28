@@ -35,15 +35,27 @@ import java.util.UUID;
  */
 public final class TeamData {
 
-    /** 队伍颜色：给玩家看的名、存盘用的键、RGB。键名与原版颜色名相同。 */
+    /**
+     * 队伍颜色：给玩家看的名、存盘用的键、RGB。就是原版的那 16 种颜色 —— 键名、顺序都与原版的颜色名相同
+     * （记分板镜像用的原版 TeamColor 也叫这些名字），RGB 是原版聊天颜色的值。2026-12-28 用户定：从 8 种扩到 16 种，
+     * 名字不带「色」字（浅紫 / 深紫靠「浅 / 深」区分）；已有队伍存的键不变，照常读出来。
+     */
     public enum TeamColor {
-        RED("红", "red", 0xFF5555),
+        BLACK("黑", "black", 0x000000),
+        DARK_BLUE("深蓝", "dark_blue", 0x0000AA),
+        DARK_GREEN("深绿", "dark_green", 0x00AA00),
+        DARK_AQUA("深青", "dark_aqua", 0x00AAAA),
+        DARK_RED("深红", "dark_red", 0xAA0000),
+        DARK_PURPLE("深紫", "dark_purple", 0xAA00AA),
         GOLD("金", "gold", 0xFFAA00),
-        YELLOW("黄", "yellow", 0xFFFF55),
+        GRAY("灰", "gray", 0xAAAAAA),
+        DARK_GRAY("深灰", "dark_gray", 0x555555),
+        BLUE("蓝", "blue", 0x5555FF),
         GREEN("绿", "green", 0x55FF55),
         AQUA("青", "aqua", 0x55FFFF),
-        BLUE("蓝", "blue", 0x5555FF),
-        LIGHT_PURPLE("紫", "light_purple", 0xFF55FF),
+        RED("红", "red", 0xFF5555),
+        LIGHT_PURPLE("浅紫", "light_purple", 0xFF55FF),
+        YELLOW("黄", "yellow", 0xFFFF55),
         WHITE("白", "white", 0xFFFFFF);
 
         public final String label;
@@ -83,6 +95,10 @@ public final class TeamData {
 
     /** 队伍名字最多几个字。 */
     public static final int NAME_MAX = 16;
+    /** 队伍对话框里按钮排几列（16 个颜色正好 4×4）。 */
+    public static final int DIALOG_COLUMNS = 4;
+    /** 颜色按钮前面的色块：字用正常颜色，色块才是队伍颜色（黑色、深灰这类直接当字色，在对话框里看不清）。 */
+    public static final String COLOR_SWATCH = "■ ";
     /** 邀请多久没人回应就作废。 */
     public static final long INVITE_TTL_MS = 60_000L;
     public static final int DEFAULT_MAX_SIZE = 20;

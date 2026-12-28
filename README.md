@@ -48,7 +48,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 ## 安装
 
 1. **下载 Release**
-   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.7.jar`
+   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.8.jar`
 
 2. **放入服务端**
    把 jar 放进服务器的 `plugins/` 目录，重启服务器
@@ -121,7 +121,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 
 | 你的身份 | 能做什么 |
 |---|---|
-| 没有队伍 | 「创建队伍」：弹出对话框，给队伍起个名字（最多 16 个字，不能带颜色代码）、点一个颜色（8 种）；「加入队伍」：列出全服的队伍，能加的带「加入」按钮，满了 / 已关闭加入的只标出来 |
+| 没有队伍 | 「创建队伍」：弹出对话框，给队伍起个名字（最多 16 个字，不能带颜色代码）、点一个颜色（16 种，就是原版的那 16 种颜色）；「加入队伍」：列出全服的队伍，能加的带「加入」按钮，满了 / 已关闭加入的只标出来 |
 | 队员 | 邀请玩家（任何队员都能邀请，被邀请的人 60 秒内点「同意」才进）、退出队伍 |
 | 管理员 | 队员能做的，加上：开关队内 PVP、开关加入、移出成员（动不了队长；管理员也动不了管理员） |
 | 队长 | 管理员能做的，加上：转让队长、任命 / 取消管理员、改队伍名字、改队伍颜色、解散队伍。队长要退出得先转让 |
@@ -132,6 +132,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 - **「关闭加入」后，别人不能自己加入，队员也邀请不了人**；队伍满了同样两种都进不来。
 - 队内 PVP 默认开，能打队友（`team-pvp-default`）。队长或管理员在队伍面板里点一下按钮关掉后，队员之间打不到，近战、箭、药水都按「伤害是谁造成的」来判断。
 - 只有队长一个人的队伍照常存在，别人照样能加入。
+- 颜色是原版的那 16 种。黑色、深灰、深蓝、深绿、深红、深紫在聊天栏和 Tab 列表里很暗，是原版颜色本身的样子。
 - 邀请只记在内存里：60 秒没人回应就作废，重启清空。
 
 配置都有默认值，不填也行：`menu-item-team` 是按钮文字，`team-enable` 是总开关，`team-max-size` / `team-max-teams` 是人数与队伍数上限，`team-pvp-default` 是新队伍默认能不能打队友，`team-name-color` 管名字上不上色，`team-default-name` 是预填的队伍名。
@@ -149,17 +150,20 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 
 ## 连不上 AstrBot 时怎么排查
 
-从 Paper 0.1.6 / Fabric 0.0.7 / NeoForge 0.0.5 起，这些原因和办法插件会直接写在日志里，下表供对照。原始报错在日志里 `连接 AstrBot 失败（…）:` 的后面：
+从 Paper 0.1.6 / Fabric 0.0.7 / NeoForge 0.0.5 起，这些原因和办法插件会直接写在日志里，下表供对照；「握手被打断」「对方没回应」和 `1006` 的说明是 Paper 0.1.8 / Fabric 0.0.9 / NeoForge 0.0.7 起才有的。日志里 `连接 AstrBot 失败（…）:` 后面就是原因和办法，认不出来的报错才原样打出来：
 
 | 日志里出现 | 意思 | 怎么办 |
 |---|---|---|
-| `HttpConnectTimeoutException: HTTP connect timed out` | TCP 根本连不上：端口被拦（面板服常只放行 443 出站）、防火墙或安全组没开 | 改走 `url`（`wss://`，443 端口）；或让机房 / 云厂商放行端口 |
+| `HttpConnectTimeoutException: HTTP connect timed out`（日志里是「连不上」或「10 秒内连不上，或者 TCP 连上了、加密握手却没人回」） | 10 秒内 TCP 没连上，或者连上了、加密握手没人回：端口被拦（面板服常只放行 443 出站）、出口不放行这个地址、线路丢包严重 | 还在用 `ws://`：改走 `url`（`wss://`，443 端口），或让机房 / 云厂商放行端口；已经是 `wss://`：找面板服客服，或换一条线路 |
 | `ConnectException: Connection refused` | 连到了那台机器，但端口上没人听 | AstrBot 插件没在监听：查 AstrBot 侧 `ws_ports`、容器端口映射 |
 | `HTTP/1.1 header parser received no bytes` | 拿明文 `ws://` 去连了加密端口（443） | 改用 `wss://` |
-| `SSLHandshakeException` | 证书不被信任：自签名证书，或地址写了 IP 而证书签给域名 | 用正规证书；`url` 里写域名 |
+| `SSLHandshakeException`，报错里有 `PKIX` / `certificate` / `subject alternative`（日志里是「证书不被信任」） | 真的是证书的问题：自签名、过期、或不是签给这个域名的 | 用正规证书；`url` 里写证书签给的那个域名 |
+| `SSLHandshakeException: Remote host terminated the handshake`、`SSLException: Received fatal alert` / `Connection reset`（日志里是「握手被打断」） | **不是证书的问题**：握手到一半被对方或线路上的网关、防火墙掐了（面板服的出口网关会这样） | 会自动重试；一直这样，找面板服客服确认出站 443 有没有被限制 |
+| `HttpTimeoutException: request timed out`（日志里是「对方没回应」） | 连上了、请求也发了，但 10 秒内没等到回应：线路很慢或在丢包，或中间的网关没把回包转回来 | 会自动重试；一直这样，换一条线路 |
 | `403` / `404`、`WebSocketHandshakeException` | 连到了网页服务，但路径不对 | 检查反向代理：路径要转到 AstrBot 插件端口上的 `/ws` |
 | 启动时 `配置提醒：…` | `host` / `token` / `server-name` 还是默认值 | 按提醒改配置 |
 | `与 AstrBot 的连接关闭: 4001`（4003 / 4004 / 4009 同理） | 连上后被 AstrBot 断开：token 不对、端口分给了另一台服、server-name 重复、心跳超时 | 按日志里跟着的那句说明改 |
+| `与 AstrBot 的连接关闭: 1006` | 没收到关闭帧就断了：网络中断，或线路上的网关 / 防火墙掐了连接（不是 AstrBot 主动断的） | 会自动重连；频繁出现就查面板服的出口和线路 |
 | 启动时 `配置无效（url 必须…` | `url` 不是以 `ws://` / `wss://` 开头，或 `host` 为空 | 按日志里的提示改配置 |
 | `已连接 AstrBot` 之后马上被断开 | 握手通了，token 不对 | 两边的 `token` / `auth_token` 改成一样 |
 
@@ -217,7 +221,7 @@ cd netherlink-plugin
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-plugin-0.1.7.jar`
+产物：`build/libs/netherlink-plugin-0.1.8.jar`
 
 ---
 

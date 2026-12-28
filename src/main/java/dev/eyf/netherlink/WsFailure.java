@@ -16,6 +16,10 @@ import java.util.regex.Pattern;
  *
  * <p>判据只看异常链上的类名与报错原文（{@link #explain(String, String, URI)}），
  * 这样用不着真的构造那些异常就能测；{@link #explain(Throwable, URI)} 只是把真实异常拆成这两样。
+ *
+ * <p>2026-12-28 的教训：面板服的出口网关在 TLS 握手到一半时把连接重置，JDK 抛的也是 SSLHandshakeException，
+ * 以前一律说成「证书不被信任」，把人引去查证书。现在只有报错里真的提到证书（PKIX、certificate、域名对不上）
+ * 才算证书问题，其余 SSL 异常算「握手被打断」。同理，已经是 wss:// 时不再劝人「改走 wss://」。
  */
 public final class WsFailure {
 
@@ -36,10 +40,13 @@ public final class WsFailure {
     public static final int PLAIN_TO_TLS = 5;
     public static final int HANDSHAKE_REJECTED = 6;
     public static final int RESET = 7;
+    public static final int TLS_INTERRUPTED = 8;
+    public static final int NO_RESPONSE = 9;
 
     private static final String[] LABELS = {
         "未知原因", "域名解析不了", "这个端口连不上", "端口上没人听",
         "证书不被信任", "明文连了加密端口", "握手被网页服务拒绝", "对方断开了连接",
+        "握手被打断", "对方没回应",
     };
     private static final Pattern HTTP_STATUS = Pattern.compile("HTTP(?:/\\d(?:\\.\\d)?)?\\s++(\\d{3})");
 
@@ -61,6 +68,12 @@ public final class WsFailure {
             case DNS:
                 return "域名解析不了：检查地址里的域名有没有拼错（" + text(uri) + "）";
             case PORT_UNREACHABLE:
+                if (isTls(uri)) {
+                    // 已经是 wss:// 了，再劝「改走 wss://」没用；这个超时也盖住「TCP 连上了、加密握手没人回」
+                    return where + " 10 秒内连不上，或者 TCP 连上了、加密握手却没人回。常见原因：① 这台 MC 服的出口"
+                            + "不放行这个地址（面板服的网关、白名单）；② 域名解析到的地址不通，或线路丢包严重；"
+                            + "③ 地址或端口写错了";
+                }
                 return where + " 连不上（10 秒内没有回应）。常见原因：① 这台 MC 服出不了这个端口 —— 面板服"
                         + "（如简幻欢）通常只放行 443，这时请在配置里填 url，走 wss://；② AstrBot 那边没开这个端口"
                         + "（查 ws_ports、防火墙、容器端口映射）；③ 地址或端口写错了";
@@ -73,7 +86,8 @@ public final class WsFailure {
                         + "没监听这个端口（查 ws_ports、容器端口映射），或端口写错了";
             case CERTIFICATE:
                 return "加密握手失败：" + text(uri) + " 的证书不被信任。① 地址写了 IP —— 证书是签给域名的，"
-                        + "请写域名；② 用的是自签名证书 —— 换成正规证书（浏览器打开不报警的那种）";
+                        + "请写域名；② 用的是自签名证书 —— 换成正规证书（浏览器打开不报警的那种）；"
+                        + "③ 证书不是签给这个域名的，或者已经过期";
             case PLAIN_TO_TLS:
                 return "连上了 " + where + "，但对方不回明文：这个端口是加密端口（多半是 443），"
                         + "而地址用的是 ws://。请把地址改成 wss://";
@@ -85,7 +99,15 @@ public final class WsFailure {
                         + "（proxy_pass 末尾要有 /，要转 Upgrade 头）";
             }
             case RESET:
-                return "对方在握手时断开了连接：AstrBot 可能正在重启，或中间的反向代理拒绝了这次连接。会自动重试";
+                return "对方在握手时断开了连接：AstrBot 可能正在重启，中间的反向代理拒绝了这次连接，"
+                        + "或线路上的网关 / 防火墙重置了它。会自动重试";
+            case TLS_INTERRUPTED:
+                return "加密握手没走完就断了：连上了 " + where + "，但对方（或线路上的网关、防火墙）在握手时把连接掐了"
+                        + " —— 不是证书不被信任。面板服的出口网关、丢包严重的线路都会这样。会自动重试；"
+                        + "一直这样，请找面板服客服确认出站 443 有没有被限制";
+            case NO_RESPONSE:
+                return "连上了 " + where + "，请求也发出去了，但 10 秒内没等到回应：线路很慢或在丢包，"
+                        + "也可能是中间的网关 / 代理没把回包转回来。会自动重试";
             default:
                 return null;
         }
@@ -100,11 +122,17 @@ public final class WsFailure {
         if (k.contains("HttpConnectTimeout")) {
             return PORT_UNREACHABLE;
         }
+        // 只认 HttpTimeoutException 本身（HttpConnectTimeoutException 的类名里没有这几个字，上面已判成「连不上」）；
+        // 不能写宽成 TimeoutException，否则「连不上」也会被说成「对方没回应」
+        if (k.contains("HttpTimeoutException")) {
+            return NO_RESPONSE;
+        }
         if (m.contains("header parser received no bytes")) {
             return PLAIN_TO_TLS;
         }
-        if (k.contains("SSLHandshakeException") || k.contains("SSLException")) {
-            return CERTIFICATE;
+        if (k.contains("SSLHandshakeException") || k.contains("SSLException") || k.contains("SSLPeerUnverified")) {
+            // SSLPeerUnverifiedException：证书签给了别的域名（名字里没有 SSLException，得单独认）
+            return isCertificateProblem(k, m) ? CERTIFICATE : TLS_INTERRUPTED;
         }
         if (k.contains("ConnectException")) {
             return REFUSED;
@@ -123,7 +151,7 @@ public final class WsFailure {
         return kind >= 0 && kind < LABELS.length ? LABELS[kind] : LABELS[UNKNOWN];
     }
 
-    /** 连上之后被 AstrBot 断开：按关闭码说明原因；不认识的码返回 null。 */
+    /** 连上之后断开：按关闭码说明原因；不认识的码返回 null。 */
     public static String explainClose(int statusCode) {
         switch (statusCode) {
             case 4001:
@@ -141,6 +169,9 @@ public final class WsFailure {
             case 4009:
                 return "AstrBot 连续 90 秒没收到任何消息，判定连接已断：通常是网络中断，"
                         + "或中间的代理掐了空闲连接。会自动重连";
+            case 1006:
+                return "没收到关闭帧连接就断了：多半是网络中断，或线路上的网关 / 防火墙掐了连接；"
+                        + "AstrBot 进程被强杀时也会这样。会自动重连";
             case 1000:
                 return "AstrBot 正常关闭了连接（它重启或卸载插件时会这样）。会自动重连";
             case 1001:
@@ -183,6 +214,19 @@ public final class WsFailure {
             }
         }
         return new String[] {kinds.toString(), message};
+    }
+
+    /** 真的是证书的问题（不被信任、过期、签给了别的域名）；其余 SSL 异常都是握手没走完就被掐了。 */
+    private static boolean isCertificateProblem(String kinds, String message) {
+        String m = message.toLowerCase();
+        return kinds.contains("CertificateException") || kinds.contains("ValidatorException")
+                || kinds.contains("CertPath") || kinds.contains("SSLPeerUnverified")
+                || m.contains("pkix") || m.contains("certification path") || m.contains("certificate")
+                || m.contains("subject alternative");
+    }
+
+    private static boolean isTls(URI uri) {
+        return uri != null && "wss".equals(uri.getScheme());
     }
 
     private static String status(String message) {
