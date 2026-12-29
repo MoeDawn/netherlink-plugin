@@ -2,16 +2,27 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
-## 未发版
+## v0.1.9
+
+NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
+（本轮三端同发：Paper 0.1.9 / Fabric 0.0.10 / NeoForge 0.0.8）
 
 ### 新增
 
 - **主菜单可以打开自己的末影箱**。多一项「末影箱」，点一下弹出原版的末影箱界面，里面就是你自己放进去的东西，走到哪都能开。不设冷却、不花好感、不看权限；不想让人用就把 `menu-ender-chest-enable` 改成 `false`。
 - **菜单按钮有声音了**。点按钮「咔」一声；传送成功、展示成功、东西送出去了、末影箱打开，有成功音；太频繁、对方已下线、手上没东西、队伍满了这类没办成的，有失败音。取消赠送、隐藏 / 公开好感只有点击音。AstrBot 发来的确认卡也一样：点「确认」「取消」有点击音，办成了有成功音，被拒（物品变了、过期）有失败音，取消只有点击音。三个音效都能在配置里换，填空就不响。
+- **主菜单可以「领取免费铁砧」**（整活，默认关）。把 `menu-anvil-enable` 改成 `true` 打开，主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是一个真的铁砧，注意查收——会砸到人，按原版规则扣血。头顶那 20 格里有方块挡着就提示「投递服务不可达，请移动至开阔地带尝试」；冷却 2 分钟（`menu-anvil-cooldown`，0 = 无冷却），领到了才开始计时，退服重进不重置。点的同时有 1.5 秒缓慢 III（不显示粒子和图标）。
 
 ### 配置
 
 - 新增 `menu-item-ender-chest`、`menu-ender-chest-enable`、`menu-sound-click`、`menu-sound-success`、`menu-sound-fail`，默认值与说明见 README。音效填声音 ID 或 Paper 那种大写名都行。**已有的配置文件不会自动长出这几项**：缺的按默认值生效，想改就手动加上。
+- **`server-name` 的说明写明白了**：它是上报名，握手时报给 AstrBot，只用来区分服务器，不是显示名。群里显示的名字，以及 AstrBot 配置里要填的服务器名（快捷指令的服务器、AI 工具的 `server` 参数），都是 AstrBot 侧 `ws_ports` 里端口前面的显示名。配置文件里的注释和 README 一起改了。
+- 新增 `menu-item-anvil`、`menu-anvil-enable`、`menu-anvil-cooldown`，默认值与说明见 README；`menu-anvil-enable` 默认是关的。已有的配置文件同样不会自动长出这几项：缺的按默认值生效，想改就手动加上。
+
+### 说明
+
+- 连接方式没变：`url` 留空就按 `host` / `port` 连，面板服只放行 443 时填 `wss://` 地址（见 README「连不上 AstrBot 时怎么排查」）。
+- 整包清单、即时执行、好感同步、加减附魔这几样要配 AstrBot 侧的 NetherLink v2 插件（同轮发布 v0.0.2）；消息互通、本地菜单、组队不依赖它。
 
 ## v0.1.8
 

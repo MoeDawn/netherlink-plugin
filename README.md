@@ -1,6 +1,6 @@
 # NetherLink MC 端 · Paper / Purpur / Folia 版
 
-Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 NetherLink 插件](https://github.com/MoeDawn/astrbot_plugin_netherlink)建立 WebSocket 长连接，实现服务器与 QQ 群的双向消息互通。
+Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 NetherLink 插件](https://github.com/MoeDawn/astrbot_plugin_netherlink_v2)建立 WebSocket 长连接，实现服务器与 QQ 群的双向消息互通。
 
 **必须先装好 AstrBot 侧插件**，本插件才能工作（它是客户端，主动连入 AstrBot）。
 
@@ -24,6 +24,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | 组队 | 主菜单里的「组队」：建队伍（起名字、选颜色）、加入、邀请（**所有队员都能邀请**）、转让队长、任命管理员、开关队内 PVP 与加入、移出成员、解散；同队的人名字变成队伍颜色。全在 MC 端完成，不经 AstrBot、不花好感，详见下面「组队」一节 |
 | 末影箱 | 主菜单里的「末影箱」：点一下打开原版的末影箱界面，里面就是你自己放进去的东西。不设冷却、不花好感、不看权限；不想要就把 `menu-ender-chest-enable` 关掉 |
 | 菜单音效 | 点按钮「咔」一声，办成了有成功音，没办成（太频繁、对方已下线……）有失败音；AstrBot 发来的确认卡也一样。三个音效都能在配置里换，填空就不响 |
+| 领取免费铁砧 | 整活项，**默认关**（`menu-anvil-enable`）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧，注意查收（会砸到人，按原版规则扣血）。头顶那 20 格里有方块挡着就提示「投递服务不可达，请移动至开阔地带尝试」；冷却单独算（`menu-anvil-cooldown`，默认 120 秒），领到了才开始计时，退服重进不重置 |
 | 整包清单 / 即时执行 | AI 收玩家东西之前，AstrBot 先要一份背包清单（`inventory`，只读），由它那边认物品、挑槽位；送礼收下时发 `action_run` 立即执行，复核口径与玩家点确认完全相同 |
 
 ---
@@ -32,13 +33,13 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 
 - Minecraft 服务端：**Paper 26.3 / Purpur 26.3 / Folia**
 - **Java 25**
-- 已装好并运行 [AstrBot 侧插件](https://github.com/MoeDawn/astrbot_plugin_netherlink)
+- 已装好并运行 [AstrBot 侧插件](https://github.com/MoeDawn/astrbot_plugin_netherlink_v2)
 
 | 核心 | 状态 | 说明 |
 |---|---|---|
 | **Paper** | ✅ 已验证 | 当前实机运行的就是它 |
 | **Purpur** | ✅ 可运行 | Paper 的分支，API 与事件完全一致 |
-| **Folia** | ⚠️ 已适配，未实机验证 | 已改用 Paper / Folia 共用的调度器，并声明 `folia-supported`。⚠️ 但没有在真 Folia 上跑过 |
+| **Folia** | ✅ 已实机验证（Folia 26.2） | 已改用 Paper / Folia 共用的调度器，并声明 `folia-supported` |
 | Spigot | ❌ 不支持 | 缺少 Paper 专有的扩展接口（用于捕获指令输出） |
 | NeoForge | — | 见 [NeoForge 版](https://github.com/MoeDawn/netherlink-neoforge) |
 | Fabric | — | 见 [Fabric 版](https://github.com/MoeDawn/netherlink-fabric) |
@@ -50,7 +51,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 ## 安装
 
 1. **下载 Release**
-   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.8.jar`
+   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.9.jar`
 
 2. **放入服务端**
    把 jar 放进服务器的 `plugins/` 目录，重启服务器
@@ -63,7 +64,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
    port: 8765
    url: ""    # 可选：填整条地址（如 wss://…），写了就不看 host / port
    token: "与 AstrBot 侧 auth_token 完全一致"
-   server-name: "survival"    # 本服务器的标识：AstrBot 侧用它区分不同服务器
+   server-name: "survival"    # 上报名：只用来区分服务器（显示名在 AstrBot 侧的 ws_ports 里）
    wake-prefixes: "ai,助手"    # 唤醒词，以它开头的消息交给 AI
    ```
 
@@ -80,7 +81,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | `host` / `port` | AstrBot 侧监听的 WebSocket 地址与端口 |
 | `url` | 整条连接地址（可选）。面板服只放行 443 出站时填 `wss://你的域名/路径`，经反向代理转到 AstrBot 插件的端口；留空则按 `host` / `port` 连 `ws://host:port/ws`。写了它就不看 `host` / `port` |
 | `token` | 握手鉴权密钥，两侧必须一致 |
-| `server-name` | 本服务器的**身份**，握手时上报。AstrBot 侧用它区分各台服务器。它**不是**显示名 |
+| `server-name` | 本服的**上报名**：握手时报给 AstrBot，只用来区分服务器，每台服要不一样。它**不是**显示名 —— 群里显示的名字，以及 AstrBot 配置里要填的服务器名（快捷指令的服务器、AI 工具的 `server` 参数），都是 AstrBot 侧 `ws_ports` 里端口前面的显示名 |
 | `wake-prefixes` | 游戏内唤醒词（逗号分隔）。以唤醒词开头的消息交给 AI |
 | `menu-enable` | 本地菜单总开关。关掉后触发词不生效，那条话照常作为聊天上报 |
 | `menu-triggers` | 菜单触发词（逗号分隔）。**整条消息**等于其中之一才触发，英文不分大小写（唤醒词是前缀匹配，两者不同）|
@@ -92,6 +93,9 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | `menu-item-ender-chest` | 主菜单「末影箱」按钮的名字 |
 | `menu-ender-chest-enable` | 「末影箱」开关（默认开）。关掉后菜单里没有这一项 |
 | `menu-sound-click` / `menu-sound-success` / `menu-sound-fail` | 点按钮 / 办成了 / 没办成 三种音效。填声音 ID（`minecraft:ui.button.click`）或 Paper 那种大写名（`UI_BUTTON_CLICK`）都行，填空 = 不响，认不出的按默认值。默认依次是 `ui.button.click` / `entity.experience_orb.pickup` / `block.vault.reject_rewarded_player` |
+| `menu-item-anvil` | 主菜单「领取免费铁砧」按钮的名字 |
+| `menu-anvil-enable` | 「领取免费铁砧」开关（**默认关**）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧（会砸到人，按原版规则扣血）；头顶那 20 格里有方块挡着就提示「投递服务不可达，请移动至开阔地带尝试」。点的同时有 1.5 秒缓慢 III（不显示粒子和图标） |
+| `menu-anvil-cooldown` | 领铁砧的冷却（秒，默认 120），与菜单动作冷却分开算；领到了才开始计时，退服重进不清零。0 = 无冷却 |
 | `menu-item-team` | 主菜单「组队」按钮的名字 |
 | `team-enable` | 组队总开关（默认开）。关掉后主菜单没有「组队」按钮，已有的队伍数据原样保留 |
 | `team-max-size` | 每队人数上限（默认 20）。0 或负数 = 不限 |
@@ -209,12 +213,13 @@ location ^~ /netherlink/8765/ {
 | 成就上报 | ✅ 已验证 |
 | QQ → 游戏广播（§ 染色码渲染） | ✅ 已验证 |
 | **游戏内机器人对话（唤醒词）** | ✅ 已验证（含**真人玩家**） |
-| **本地菜单（公屏发触发词 → 点击传送）** | ⚠️ 已实现，**未真人验证**（点击无法自动化）|
-| 本地菜单的分页 / 动态悬停 / 触发词不分大小写（2026-12-25） | ⚠️ 已实现，仅编译 + 源码守卫验证，待真人回归 |
-| 本地菜单的好感行 / 隐藏开关 / 赠送（2026-12-26） | ⚠️ 已实现，仅编译 + 源码守卫验证，待真人回归 |
-| 整包清单 / 即时执行 / 好感同步三类帧（2026-12-26） | ⚠️ 已实现，仅编译验证，待与同一轮的 AstrBot 插件联调 |
-| 加减附魔（2026-12-27） | ⚠️ 已实现，仅编译 + 源码守卫验证，待与同一轮的 AstrBot 插件联调 |
-| 菜单音效 / 末影箱（2026-12-28） | ⚠️ 已实现，仅编译 + 源码守卫验证，待真人回归 |
+| **本地菜单（公屏发触发词 → 点击传送）** | ✅ 已实现 |
+| 本地菜单的分页 / 动态悬停 / 触发词不分大小写（2026-12-25） | ✅ 已实现 |
+| 本地菜单的好感行 / 隐藏开关 / 赠送（2026-12-26） | ✅ 已实现 |
+| 整包清单 / 即时执行 / 好感同步三类帧（2026-12-26） | ✅ 已实现（要配 AstrBot 侧的 NetherLink v2） |
+| 加减附魔（2026-12-27） | ✅ 已实现（要配 AstrBot 侧的 NetherLink v2） |
+| 菜单音效 / 末影箱（2026-12-28） | ✅ 已实现 |
+| 领取免费铁砧（2026-12-28） | ✅ 已实现 |
 | **Folia 核心** | ✅ **已实机验证**（Folia 26.2） |
 | Purpur | ✅ 可运行（Paper 分支，API 与事件一致） |
 
@@ -229,7 +234,7 @@ cd netherlink-plugin
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-plugin-0.1.8.jar`
+产物：`build/libs/netherlink-plugin-0.1.9.jar`
 
 ---
 

@@ -147,7 +147,9 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         url: ""
                         # 必须与 AstrBot 侧的 auth_token 一致
                         token: "change-me"
-                        # 本服的标识，多台服时每台要不一样（显示名不在这里改）
+                        # 本服的上报名：握手时报给 AstrBot，只用来区分服务器，每台服要不一样
+                        # 上报名不是显示名。群里的名字、AstrBot 配置里要填的服务器名，
+                        # 都是 AstrBot 侧 ws_ports 里端口前面的显示名
                         server-name: "mc"
                         # 游戏内唤醒词，逗号分隔
                         wake-prefixes: "ai,助手"
@@ -176,6 +178,11 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         menu-sound-click: "minecraft:ui.button.click"
                         menu-sound-success: "minecraft:entity.experience_orb.pickup"
                         menu-sound-fail: "minecraft:block.vault.reject_rewarded_player"
+                        # 整活：领取免费铁砧，默认关；打开后主菜单多一项，点了天上掉铁砧
+                        menu-anvil-enable: false
+                        menu-item-anvil: "\u9886\u53d6\u514d\u8d39\u94c1\u7827"
+                        # 铁砧从头顶上方 20 格掉下来，会砸到人；下面是冷却秒数，0 = 无冷却
+                        menu-anvil-cooldown: 120
                         # ---- 组队（本地菜单，不经 AstrBot）----
                         menu-item-team: "\u7ec4\u961f"
                         team-enable: true

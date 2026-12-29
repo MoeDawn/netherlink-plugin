@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import io.papermc.paper.datacomponent.DataComponentTypes;
@@ -26,16 +27,20 @@ import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.Sound;
 import org.bukkit.SoundCategory;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
 /**
  * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
@@ -44,6 +49,8 @@ import org.bukkit.inventory.ItemStack;
  * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
  * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；主类接了 TeamFlow 时再多一项
  * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；还有一项「末影箱」（打开原版的末影箱界面）；
+ * 整活项「领取免费铁砧」默认关着（{@code menu-anvil-enable}），打开后从头顶上方 20 格掉一个铁砧下来，
+ * 冷却单独记（{@code menu-anvil-cooldown}，默认 120 秒）；
  * 最下面一行是自己的好感
  * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
  * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
@@ -85,6 +92,9 @@ final class MenuFlow {
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
         boolean enderChestEnable = true;
+        String itemAnvil = "领取免费铁砧";
+        boolean anvilEnable = false;      // 整活项，默认关
+        long anvilCooldownSec = 120L;
         /** 三种音效；null = 不响（load 时从配置解析）。 */
         Sound clickSound;
         Sound successSound;
@@ -99,6 +109,12 @@ final class MenuFlow {
     private static final String DEFAULT_ITEM_GIFT = "赠送手上的物品";
     private static final String DEFAULT_ITEM_TEAM = TeamData.Text.DEFAULT_LABEL;
     private static final String DEFAULT_ITEM_ENDER_CHEST = "末影箱";
+    private static final String DEFAULT_ITEM_ANVIL = "领取免费铁砧";
+    private static final long DEFAULT_ANVIL_COOLDOWN = 120L;
+    /** 铁砧从头顶上方第几格掉下来；也是要检查「上面没有挡」的那一段高度（含落点那一格）。 */
+    private static final int ANVIL_HEIGHT = 20;
+    /** 缓慢 III 的时长（tick）：20 格大约 1.2 秒落地，1.5 秒罩得住这段时间（走不快，多半躲不开）。 */
+    private static final int ANVIL_SLOW_TICKS = 30;
     private static final String DEFAULT_SOUND_CLICK = "minecraft:ui.button.click";
     private static final String DEFAULT_SOUND_SUCCESS = "minecraft:entity.experience_orb.pickup";
     private static final String DEFAULT_SOUND_FAIL = "minecraft:block.vault.reject_rewarded_player";
@@ -108,6 +124,12 @@ final class MenuFlow {
 
     /** 玩家 UUID → 上次动作毫秒时间戳。只在 global region 线程访问，无需并发容器。 */
     private final Map<UUID, Long> lastAction = new HashMap<>();
+
+    /**
+     * 玩家 UUID → 上次领铁砧成功时的毫秒时间戳。成功那一刻才记；退服不清（重进不能绕过冷却）。
+     * 用并发容器：记的时刻在玩家自己所在的线程上（Folia），读的时刻在 global region 线程上。
+     */
+    private final Map<UUID, Long> lastAnvil = new ConcurrentHashMap<>();
 
     /** 不想让别人在玩家列表里看到自己好感的玩家（UUID）。只在 global region 线程访问。 */
     private final Set<UUID> hiddenKarma = new HashSet<>();
@@ -151,6 +173,9 @@ final class MenuFlow {
         cfg.clickSound = sound(c, "menu-sound-click", DEFAULT_SOUND_CLICK);
         cfg.successSound = sound(c, "menu-sound-success", DEFAULT_SOUND_SUCCESS);
         cfg.failSound = sound(c, "menu-sound-fail", DEFAULT_SOUND_FAIL);
+        cfg.anvilEnable = c.getBoolean("menu-anvil-enable", false);
+        cfg.itemAnvil = text(c, "menu-item-anvil", DEFAULT_ITEM_ANVIL);
+        cfg.anvilCooldownSec = Math.max(0L, c.getLong("menu-anvil-cooldown", DEFAULT_ANVIL_COOLDOWN));
     }
 
     /** 读 {@code menu-data.yml}（隐藏了好感的名单）。没有这个文件、或它坏了，都当没人隐藏。 */
@@ -322,6 +347,15 @@ final class MenuFlow {
                                 Component.text("打开自己的末影箱"), this::openEnderChest))
                         .build());
             }
+            if (cfg.anvilEnable) {
+                // 整活：天上掉铁砧。默认关着，想要的服务器自己打开
+                player.sendMessage(Component.text()
+                        .append(Component.text(" "))
+                        .append(menuButton(cfg.itemAnvil, NamedTextColor.GRAY,
+                                Component.text("天上掉个铁砧下来，注意查收（会砸到人）"),
+                                this::dropAnvil))
+                        .build());
+            }
             sendKarmaLine(player);
         } catch (Exception e) {
             plugin.getLogger().warning("NetherLink: 发送菜单失败（" + player.getName() + "）: " + e);
@@ -375,6 +409,72 @@ final class MenuFlow {
                 sendFail(player, Component.text("末影箱没能打开，请稍后再试。", NamedTextColor.RED));
             }
         }, null);
+    }
+
+    /**
+     * 整活：领一个「免费」铁砧 —— 从头顶上方 {@value #ANVIL_HEIGHT} 格掉下来（原版的下落方块，落到地上就是一个真的
+     * 铁砧，砸到人按原版规则扣血）。头顶那一段有一格挡着就「投递不可达」；冷却单独记（{@code menu-anvil-cooldown}），
+     * 成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 III（不显示粒子与图标），这段时间正好罩住铁砧落下来。
+     */
+    private void dropAnvil(Player player) {
+        long wait = anvilCooldownLeft(player);
+        if (wait > 0) {
+            sendFail(player, Component.text("铁砧还在路上，请 " + wait + " 秒后再来。", NamedTextColor.RED));
+            return;
+        }
+        // 查方块、生成实体、上效果都要在玩家自己所在的线程上做（Folia；点击回调在 global region 线程上）
+        player.getScheduler().run(plugin, task -> {
+            try {
+                if (!skyIsClear(player)) {
+                    sendFail(player, Component.text("投递服务不可达，请移动至开阔地带尝试。", NamedTextColor.RED));
+                    return;
+                }
+                Location base = player.getLocation();
+                World world = player.getWorld();
+                // 落点：头顶上方第 ANVIL_HEIGHT 格的正中（和原版 falling_block 一样按格子居中）
+                Location spawn = new Location(world,
+                        base.getBlockX() + 0.5, base.getBlockY() + ANVIL_HEIGHT, base.getBlockZ() + 0.5);
+                world.spawnFallingBlock(spawn, Material.ANVIL.createBlockData());
+                player.addPotionEffect(new PotionEffect(
+                        PotionEffectType.SLOWNESS, ANVIL_SLOW_TICKS, 2, false, false, false));
+                lastAnvil.put(player.getUniqueId(), System.currentTimeMillis());
+                player.sendMessage(Component.text("铁砧领取成功，注意查收。", NamedTextColor.GREEN));
+                playSuccess(player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("NetherLink: 扔铁砧失败（" + player.getName() + "）: " + e);
+                sendFail(player, Component.text("铁砧没能扔下来，请稍后再试。", NamedTextColor.RED));
+            }
+        }, null);
+    }
+
+    /** 头顶上方 {@value #ANVIL_HEIGHT} 格是不是都能穿过去（空气、水、岩浆……）；世界顶上再往上没有方块，算通过。 */
+    private static boolean skyIsClear(Player player) {
+        Location base = player.getLocation();
+        World world = player.getWorld();
+        int x = base.getBlockX();
+        int z = base.getBlockZ();
+        int headY = base.getBlockY() + 1;                      // 头所在的那一格（脚的上一格）
+        int topY = Math.min(headY + ANVIL_HEIGHT - 1, world.getMaxHeight() - 1);
+        for (int y = headY; y <= topY; y++) {
+            Block block = world.getBlockAt(x, y, z);
+            if (!block.isPassable()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 还要等几秒才能再领（向上取整）；0 = 现在就能。冷却 0 或负数 = 不设冷却。 */
+    private long anvilCooldownLeft(Player player) {
+        if (cfg.anvilCooldownSec <= 0) {
+            return 0L;
+        }
+        Long last = lastAnvil.get(player.getUniqueId());
+        if (last == null) {
+            return 0L;
+        }
+        long left = cfg.anvilCooldownSec * 1000L - (System.currentTimeMillis() - last);
+        return left <= 0 ? 0L : (left + 999) / 1000;
     }
 
     /** 没办成的提示：一句话 + 失败音（取消赠送、隐藏 / 公开好感这类中性操作不走这里）。 */
@@ -815,5 +915,6 @@ final class MenuFlow {
     /** 插件停用时清空。 */
     void clear() {
         lastAction.clear();
+        lastAnvil.clear();
     }
 }
