@@ -22,7 +22,7 @@ NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上�
 ### 说明
 
 - 连接方式没变：`url` 留空就按 `host` / `port` 连，面板服只放行 443 时填 `wss://` 地址（见 README「连不上 AstrBot 时怎么排查」）。
-- 整包清单、即时执行、好感同步、加减附魔这几样要配 AstrBot 侧的 NetherLink v2 插件（同轮发布 v0.0.2）；消息互通、本地菜单、组队不依赖它。
+- 整包清单、即时执行、好感同步、加减附魔这几样要配 AstrBot 侧的 NetherLink v2 插件；消息互通、本地菜单、组队不依赖它。
 
 ## v0.1.8
 
