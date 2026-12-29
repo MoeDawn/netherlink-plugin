@@ -24,7 +24,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | 组队 | 主菜单里的「组队」：建队伍（起名字、选颜色）、加入、邀请（**所有队员都能邀请**）、转让队长、任命管理员、开关队内 PVP 与加入、移出成员、解散；同队的人名字变成队伍颜色。全在 MC 端完成，不经 AstrBot、不花好感，详见下面「组队」一节 |
 | 末影箱 | 主菜单里的「末影箱」：点一下打开原版的末影箱界面，里面就是你自己放进去的东西。不设冷却、不花好感、不看权限；不想要就把 `menu-ender-chest-enable` 关掉 |
 | 菜单音效 | 点按钮「咔」一声，办成了有成功音，没办成（太频繁、对方已下线……）有失败音；AstrBot 发来的确认卡也一样。三个音效都能在配置里换，填空就不响 |
-| 领取免费铁砧 | 整活项，**默认关**（`menu-anvil-enable`）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧，注意查收（会砸到人，按原版规则扣血）。头顶那 20 格里有方块挡着就提示「投递服务不可达，请移动至开阔地带尝试」；冷却单独算（`menu-anvil-cooldown`，默认 120 秒），领到了才开始计时，退服重进不重置 |
+| 领取免费铁砧 | 整活项，**默认关**（`menu-anvil-enable`）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧，注意查收。头顶那 20 格里有方块挡着、或者落点高出世界顶，就提示「投递服务不可达，请移动至开阔地带尝试」；冷却单独算（`menu-anvil-cooldown`，默认 120 秒），领到了才开始计时，退服重进不重置 |
 | 整包清单 / 即时执行 | AI 收玩家东西之前，AstrBot 先要一份背包清单（`inventory`，只读），由它那边认物品、挑槽位；送礼收下时发 `action_run` 立即执行，复核口径与玩家点确认完全相同 |
 
 ---
@@ -51,7 +51,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 ## 安装
 
 1. **下载 Release**
-   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.9.jar`
+   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.10.jar`
 
 2. **放入服务端**
    把 jar 放进服务器的 `plugins/` 目录，重启服务器
@@ -94,7 +94,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | `menu-ender-chest-enable` | 「末影箱」开关（默认开）。关掉后菜单里没有这一项 |
 | `menu-sound-click` / `menu-sound-success` / `menu-sound-fail` | 点按钮 / 办成了 / 没办成 三种音效。填声音 ID（`minecraft:ui.button.click`）或 Paper 那种大写名（`UI_BUTTON_CLICK`）都行，填空 = 不响，认不出的按默认值。默认依次是 `ui.button.click` / `entity.experience_orb.pickup` / `block.vault.reject_rewarded_player` |
 | `menu-item-anvil` | 主菜单「领取免费铁砧」按钮的名字 |
-| `menu-anvil-enable` | 「领取免费铁砧」开关（**默认关**）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧（会砸到人，按原版规则扣血）；头顶那 20 格里有方块挡着就提示「投递服务不可达，请移动至开阔地带尝试」。点的同时有 1.5 秒缓慢 III（不显示粒子和图标） |
+| `menu-anvil-enable` | 「领取免费铁砧」开关（**默认关**）。打开后主菜单多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧；头顶那 20 格里有方块挡着、或者落点高出世界顶，就提示「投递服务不可达，请移动至开阔地带尝试」。点的同时有 1.5 秒缓慢 IV（不显示粒子和图标） |
 | `menu-anvil-cooldown` | 领铁砧的冷却（秒，默认 120），与菜单动作冷却分开算；领到了才开始计时，退服重进不清零。0 = 无冷却 |
 | `menu-item-team` | 主菜单「组队」按钮的名字 |
 | `team-enable` | 组队总开关（默认开）。关掉后主菜单没有「组队」按钮，已有的队伍数据原样保留 |
@@ -234,7 +234,7 @@ cd netherlink-plugin
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-plugin-0.1.9.jar`
+产物：`build/libs/netherlink-plugin-0.1.10.jar`
 
 ---
 

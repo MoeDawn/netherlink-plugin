@@ -352,7 +352,7 @@ final class MenuFlow {
                 player.sendMessage(Component.text()
                         .append(Component.text(" "))
                         .append(menuButton(cfg.itemAnvil, NamedTextColor.GRAY,
-                                Component.text("天上掉个铁砧下来，注意查收（会砸到人）"),
+                                Component.text("天上掉个铁砧下来，注意查收"),
                                 this::dropAnvil))
                         .build());
             }
@@ -412,9 +412,10 @@ final class MenuFlow {
     }
 
     /**
-     * 整活：领一个「免费」铁砧 —— 从头顶上方 {@value #ANVIL_HEIGHT} 格掉下来（原版的下落方块，落到地上就是一个真的
-     * 铁砧，砸到人按原版规则扣血）。头顶那一段有一格挡着就「投递不可达」；冷却单独记（{@code menu-anvil-cooldown}），
-     * 成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 III（不显示粒子与图标），这段时间正好罩住铁砧落下来。
+     * 整活：领一个「免费」铁砧 —— 在头顶上方 {@value #ANVIL_HEIGHT} 格放一个铁砧方块，原版的重力会自己让它掉下来
+     * （落到地上就是一个真的铁砧）。头顶那一段有一格挡着、或者落点高出世界顶，就「投递不可达」；冷却单独记
+     * （{@code menu-anvil-cooldown}），成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 IV（不显示粒子与图标），
+     * 这段时间正好罩住铁砧落下来。
      */
     private void dropAnvil(Player player) {
         long wait = anvilCooldownLeft(player);
@@ -422,7 +423,7 @@ final class MenuFlow {
             sendFail(player, Component.text("铁砧还在路上，请 " + wait + " 秒后再来。", NamedTextColor.RED));
             return;
         }
-        // 查方块、生成实体、上效果都要在玩家自己所在的线程上做（Folia；点击回调在 global region 线程上）
+        // 查方块、放方块、上效果都要在玩家自己所在的线程上做（Folia；点击回调在 global region 线程上）
         player.getScheduler().run(plugin, task -> {
             try {
                 if (!skyIsClear(player)) {
@@ -431,12 +432,10 @@ final class MenuFlow {
                 }
                 Location base = player.getLocation();
                 World world = player.getWorld();
-                // 落点：头顶上方第 ANVIL_HEIGHT 格的正中（和原版 falling_block 一样按格子居中）
-                Location spawn = new Location(world,
-                        base.getBlockX() + 0.5, base.getBlockY() + ANVIL_HEIGHT, base.getBlockZ() + 0.5);
-                world.spawnFallingBlock(spawn, Material.ANVIL.createBlockData());
+                // 落点：头顶上方第 ANVIL_HEIGHT 格。放的是真的铁砧方块，接下来交给原版重力：它自己会变成下落方块掉下来
+                world.getBlockAt(base.getBlockX(), base.getBlockY() + ANVIL_HEIGHT, base.getBlockZ()).setType(Material.ANVIL);
                 player.addPotionEffect(new PotionEffect(
-                        PotionEffectType.SLOWNESS, ANVIL_SLOW_TICKS, 2, false, false, false));
+                        PotionEffectType.SLOWNESS, ANVIL_SLOW_TICKS, 3, false, false, false));
                 lastAnvil.put(player.getUniqueId(), System.currentTimeMillis());
                 player.sendMessage(Component.text("铁砧领取成功，注意查收。", NamedTextColor.GREEN));
                 playSuccess(player);
@@ -447,14 +446,17 @@ final class MenuFlow {
         }, null);
     }
 
-    /** 头顶上方 {@value #ANVIL_HEIGHT} 格是不是都能穿过去（空气、水、岩浆……）；世界顶上再往上没有方块，算通过。 */
+    /** 头顶上方 {@value #ANVIL_HEIGHT} 格是不是都能穿过去（空气、水、岩浆……），并且落点那一格得在世界顶之内。 */
     private static boolean skyIsClear(Player player) {
         Location base = player.getLocation();
         World world = player.getWorld();
         int x = base.getBlockX();
         int z = base.getBlockZ();
         int headY = base.getBlockY() + 1;                      // 头所在的那一格（脚的上一格）
-        int topY = Math.min(headY + ANVIL_HEIGHT - 1, world.getMaxHeight() - 1);
+        int topY = headY + ANVIL_HEIGHT - 1;                   // 落点那一格
+        if (topY > world.getMaxHeight() - 1) {
+            return false;                                      // 落点在世界顶之外，方块放不上去
+        }
         for (int y = headY; y <= topY; y++) {
             Block block = world.getBlockAt(x, y, z);
             if (!block.isPassable()) {

@@ -181,7 +181,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # 整活：领取免费铁砧，默认关；打开后主菜单多一项，点了天上掉铁砧
                         menu-anvil-enable: false
                         menu-item-anvil: "\u9886\u53d6\u514d\u8d39\u94c1\u7827"
-                        # 铁砧从头顶上方 20 格掉下来，会砸到人；下面是冷却秒数，0 = 无冷却
+                        # 铁砧从头顶上方 20 格掉下来；下面是冷却秒数，0 = 无冷却
                         menu-anvil-cooldown: 120
                         # ---- 组队（本地菜单，不经 AstrBot）----
                         menu-item-team: "\u7ec4\u961f"
