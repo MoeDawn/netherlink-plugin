@@ -846,7 +846,6 @@ public final class TeamData {
         public static final String CONFIRM = "确定";
         public static final String INVITE = "邀请玩家";
         public static final String INVITE_BUTTON = "邀请";
-        public static final String JOIN_BUTTON = "加入";
         public static final String KICK = "踢出成员";
         public static final String TRANSFER = "转让队长";
         public static final String PROMOTE = "任命管理员";
@@ -865,9 +864,12 @@ public final class TeamData {
 
         public static final String H_CREATE = "起一个队伍名字，选一个颜色";
         public static final String H_TEAM_BUTTON = "创建或加入队伍；同队的人名字会变成队伍颜色";
+        /** 主菜单上「组队」那颗按钮在已经有队伍时的名字和悬停。 */
+        public static final String MY_TEAM = "我的队伍";
+        public static final String H_MY_TEAM_BUTTON = "看看自己队伍的成员、邀请队友、改设置";
         public static final String H_JOIN = "选一支队伍加入";
         public static final String H_BACK_MAIN = "回到主菜单";
-        public static final String H_BACK_HUB = "回到创建 / 加入队伍";
+        public static final String H_BACK_LIST = "回到队伍列表";
         public static final String H_BACK_PANEL = "回到队伍面板";
         public static final String H_CANCEL = "什么都不会变";
         public static final String H_YES = "点一下确认";
@@ -919,16 +921,13 @@ public final class TeamData {
             return name + " 已不在线。";
         }
 
-        public static String hubLine(int teams) {
-            return "  你还没有队伍 · " + (teams == 0 ? "全服还没有队伍" : "全服 " + teams + " 支队伍");
-        }
-
         public static String teamLimitLine(int max) {
             return "  队伍数量已到上限（" + max + "），不能新建";
         }
 
-        public static String noTeamsToJoin() {
-            return "  现在没有队伍可以加入。";
+        /** 没有队伍那一页、一支队伍都没有时的那一行。 */
+        public static String noTeamsYet() {
+            return "  还没有队伍，来建第一支。";
         }
 
         /** 列表抬头：「  第 1/2 页 · 共 12 支队伍」；不分页就是「  共 12 支队伍」。 */
@@ -940,7 +939,11 @@ public final class TeamData {
             return sb.append("共 ").append(total).append(" ").append(unit).toString();
         }
 
-        public static final String UNIT_TEAMS = "支队伍";
+        /** 队伍列表的抬头下一行：人数那句后面再带一句怎么点（「  共 12 支队伍 · 点队名查看成员」）。 */
+        public static String teamListLine(Integer current, Integer pages, int total) {
+            return listLine(current, pages, total, "支队伍") + " · 点队名查看成员";
+        }
+
         public static final String UNIT_INVITEES = "人可以邀请";
 
         /** 「3/8」；不限人数时只写人数。 */
@@ -953,14 +956,22 @@ public final class TeamData {
                     + " · 加入：" + (t.joinOpen ? "开放" : "关闭");
         }
 
-        /** 队伍列表里名字后面那截灰字。 */
-        public static String teamStats(Team t, int maxSize) {
-            return "  " + sizeText(t.members.size(), maxSize) + " · 队内PVP：" + (t.pvp ? "开" : "关");
+        public static final String DOT = "● ";
+        public static final String JOIN_ABLE = "  允许加入";
+        public static final String JOIN_BLOCKED = "  无法加入";
+
+        /** 队伍列表里队名的悬停：能加就说点开可以加，不能加就说原因。 */
+        public static String hTeamEntry(boolean joinOpen, boolean full) {
+            if (joinOpen && !full) {
+                return "点一下查看成员，也可以直接加入";
+            }
+            return "点一下查看成员 · " + (joinOpen ? "已满员，加不了" : "这支队伍关闭了加入");
         }
 
-        public static final String DOT = "● ";
-        public static final String FULL = "   已满 ";
-        public static final String CLOSED = "   已关闭 ";
+        /** 队伍详情页加不了时的那一行：「  无法加入：已满员」/「  无法加入：已关闭加入」。 */
+        public static String cannotJoin(boolean joinOpen) {
+            return joinOpen ? "  无法加入：已满员" : "  无法加入：已关闭加入";
+        }
 
         public static String memberMark(Role role) {
             return role == Role.LEADER ? " ★ " : role == Role.ADMIN ? " ◆ " : " ● ";

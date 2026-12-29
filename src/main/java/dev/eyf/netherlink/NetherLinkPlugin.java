@@ -74,6 +74,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         teamFlow.setSounds(menuFlow::playClick, menuFlow::playSuccess, menuFlow::playFail);
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
+            menuFlow.setTeamProbe(teamFlow::hasTeam);         // 有队伍的人，主菜单那颗按钮叫「我的队伍」
         }
 
         String url = getConfig().getString("url", "");
@@ -161,6 +162,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         menu-title: "\u2726 \u83dc\u5355 \u2726"
                         menu-item-teleport-player: "\u4f20\u9001\u5230\u73a9\u5bb6"
                         menu-item-teleport-death: "\u4f20\u9001\u5230\u6b7b\u4ea1\u70b9"
+                        menu-item-teleport-respawn: "\u4f20\u9001\u5230\u91cd\u751f\u70b9"
                         menu-item-show-item: "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1"
                         # 传送、展示、赠送共用的冷却（秒），0 = 无冷却
                         menu-teleport-cooldown: 3
@@ -169,20 +171,29 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         # 「赠送手上的物品」的开关
                         menu-gift-enable: true
                         menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
-                        # 主菜单「末影箱」那一项的名字
+                        # 「功能与福利」里「末影箱」那一项的名字
                         menu-item-ender-chest: "\u672b\u5f71\u7bb1"
                         # 不要末影箱那一项就改 false
                         menu-ender-chest-enable: true
+                        # 「功能与福利」入口和那一页的标题
+                        menu-item-welfare: "\u529f\u80fd\u4e0e\u798f\u5229"
                         # 三个音效：点按钮 / 成功 / 失败；填空 = 不响
                         # 可填声音 ID，或 Paper 那种大写名
                         menu-sound-click: "minecraft:ui.button.click"
                         menu-sound-success: "minecraft:entity.experience_orb.pickup"
                         menu-sound-fail: "minecraft:block.vault.reject_rewarded_player"
-                        # 整活：领取免费铁砧，默认关；打开后主菜单多一项，点了天上掉铁砧
+                        # 整活：领取免费铁砧，默认关；打开后「功能与福利」里多一项
                         menu-anvil-enable: false
                         menu-item-anvil: "\u9886\u53d6\u514d\u8d39\u94c1\u7827"
                         # 铁砧从头顶上方 20 格掉下来；下面是冷却秒数，0 = 无冷却
                         menu-anvil-cooldown: 120
+                        # 免费福利，默认关；冷却单位秒，0 = 无冷却
+                        menu-food-enable: false
+                        menu-food-cooldown: 120
+                        menu-bow-enable: false
+                        menu-bow-cooldown: 120
+                        menu-arrow-enable: false
+                        menu-arrow-cooldown: 120
                         # ---- 组队（本地菜单，不经 AstrBot）----
                         menu-item-team: "\u7ec4\u961f"
                         team-enable: true

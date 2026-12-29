@@ -2,6 +2,28 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
+## v0.1.11
+
+NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
+（本轮三端同发：Paper 0.1.11 / Fabric 0.0.12 / NeoForge 0.0.10）
+
+### 变更
+
+- **主菜单重新排版**，从九行压到四行：「传送到玩家」「传送到死亡点」「传送到重生点」并排一行；「组队」和「功能与福利」一行；最后一行还是自己的好感和「隐藏 / 公开」开关。
+- **新增「传送到重生点」**：传送到死了会复活的地方。设过床 / 重生锚就是那儿，没设过就是主世界的世界出生点（悬停里会写明）。与另两个传送共用冷却，成功后全服播报。
+- **新增「功能与福利」页**：末影箱、展示手上的物品、赠送手上的物品挪到这里；开了的免费福利跟在后面，每行三个按钮。
+- **新增三项免费福利：「免费食物」「免费弓」「免费箭矢」**（整活，**默认关**）。各自由一个开关打开（`menu-food-enable` / `menu-bow-enable` / `menu-arrow-enable`），冷却各 120 秒（`menu-food-cooldown` 等），领到了才开始计时，退服重进不重置。发的是什么不剧透，领到自己看，注意查收。背包满了掉在脚边。
+- **组队页少点一次**：没有队伍时点「组队」直接看到全服的队伍列表，每支后面标「允许加入 / 无法加入」；点队名看成员和职位，能加的点「加入队伍」；最下面是「创建队伍」。有队伍时主菜单那颗按钮变成「我的队伍」，点进去就是队伍面板。
+- 切换「隐藏 / 公开好感」后只重发好感那一行，不再把整个主菜单再发一遍。
+
+### 配置
+
+- 新增 `menu-item-teleport-respawn`、`menu-item-welfare`、`menu-food-enable`、`menu-food-cooldown`、`menu-bow-enable`、`menu-bow-cooldown`、`menu-arrow-enable`、`menu-arrow-cooldown`，默认值与说明见 README；三个福利的开关默认都是关的。**已有的配置文件不会自动长出这几项**：缺的按默认值生效，想改就手动加上。其余键不变。
+
+### 说明
+
+- 连接方式没变：`url` 留空就按 `host` / `port` 连，面板服只放行 443 时填 `wss://` 地址（见 README「连不上 AstrBot 时怎么排查」）。
+
 ## v0.1.10
 
 NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。

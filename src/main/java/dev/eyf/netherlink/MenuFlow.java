@@ -4,6 +4,7 @@ import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import net.kyori.adventure.audience.Audience;
@@ -39,6 +41,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 
@@ -46,13 +49,14 @@ import org.bukkit.potion.PotionEffectType;
  * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
  *
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词<b>整条相等</b>
- * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报；主菜单四项：
- * 传送到玩家 / 传送到死亡点 / 展示手上的物品 / 赠送手上的物品；主类接了 TeamFlow 时再多一项
- * 「组队」（2026-12-28，本地队伍，规则与文案在 TeamData）；还有一项「末影箱」（打开原版的末影箱界面）；
- * 整活项「领取免费铁砧」默认关着（{@code menu-anvil-enable}），打开后从头顶上方 20 格掉一个铁砧下来，
- * 冷却单独记（{@code menu-anvil-cooldown}，默认 120 秒）；
- * 最下面一行是自己的好感
- * 和「隐藏 / 公开」开关；玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
+ * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报。主菜单四行（2026-12-29 重排）：
+ * 表头；「传送到玩家」「传送到死亡点」「传送到重生点」并排一行；「组队」（已经有队伍时叫「我的队伍」，
+ * 2026-12-28 起的本地队伍，规则与文案在 TeamData）和「功能与福利」一行；最下面一行是自己的好感
+ * 和「隐藏 / 公开」开关。「功能与福利」页里是末影箱（打开原版的末影箱界面）、展示手上的物品、
+ * 赠送手上的物品，后面跟着开了的免费福利（{@link Welfare}，整活，默认关，各自冷却）——
+ * 「领取免费铁砧」（{@code menu-anvil-enable}）也在这一页，从头顶上方 20 格掉一个铁砧下来，
+ * 冷却单独记（{@code menu-anvil-cooldown}，默认 120 秒）。重生点 = 死了会复活的地方：设过床 / 重生锚
+ * 就是那儿，没设过就是主世界的世界出生点。玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
  * 每行后面跟着那个玩家的好感（本人隐藏了的写明「已隐藏好感」）。
  *
  * <p>好感只有 AstrBot 知道（{@code karma_update} 推来的副本，本端只显示）。
@@ -84,10 +88,12 @@ final class MenuFlow {
         String title = "✦ 菜单 ✦";
         String itemTeleportPlayer = "传送到玩家";
         String itemTeleportDeath = "传送到死亡点";
+        String itemTeleportRespawn = "传送到重生点";
         String itemShowItem = "展示手上的物品";
         String itemGift = "赠送手上的物品";
         String itemTeam = TeamData.Text.DEFAULT_LABEL;
         String itemEnderChest = "末影箱";
+        String itemWelfare = "功能与福利";
         boolean giftEnable = true;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
@@ -95,6 +101,12 @@ final class MenuFlow {
         String itemAnvil = "领取免费铁砧";
         boolean anvilEnable = false;      // 整活项，默认关
         long anvilCooldownSec = 120L;
+        boolean foodEnable = false;      // 免费福利（整活），默认关
+        long foodCooldownSec = 120L;
+        boolean bowEnable = false;
+        long bowCooldownSec = 120L;
+        boolean arrowEnable = false;
+        long arrowCooldownSec = 120L;
         /** 三种音效；null = 不响（load 时从配置解析）。 */
         Sound clickSound;
         Sound successSound;
@@ -105,20 +117,46 @@ final class MenuFlow {
     private static final String DEFAULT_TITLE = "✦ 菜单 ✦";
     private static final String DEFAULT_ITEM_TELEPORT_PLAYER = "传送到玩家";
     private static final String DEFAULT_ITEM_TELEPORT_DEATH = "传送到死亡点";
+    private static final String DEFAULT_ITEM_TELEPORT_RESPAWN = "传送到重生点";
     private static final String DEFAULT_ITEM_SHOW_ITEM = "展示手上的物品";
     private static final String DEFAULT_ITEM_GIFT = "赠送手上的物品";
     private static final String DEFAULT_ITEM_TEAM = TeamData.Text.DEFAULT_LABEL;
     private static final String DEFAULT_ITEM_ENDER_CHEST = "末影箱";
+    private static final String DEFAULT_ITEM_WELFARE = "功能与福利";
     private static final String DEFAULT_ITEM_ANVIL = "领取免费铁砧";
     private static final long DEFAULT_ANVIL_COOLDOWN = 120L;
+    private static final long DEFAULT_WELFARE_COOLDOWN = 120L;
+    /** 「功能与福利」页每行最多几个按钮（再多一行放不下）。 */
+    private static final int WELFARE_PER_ROW = 3;
     /** 铁砧从头顶上方第几格掉下来；也是要检查「上面没有挡」的那一段高度（含落点那一格）。 */
     private static final int ANVIL_HEIGHT = 20;
-    /** 缓慢 III 的时长（tick）：20 格大约 1.2 秒落地，1.5 秒罩得住这段时间（走不快，多半躲不开）。 */
+    /**
+     * 缓慢 IV 的时长（tick）：20 格落地要 1.5 秒多一点，这 1.5 秒罩住大半程；最后那一小段没罩住是**特意的**
+     * —— 留一点时间给玩家反应（用户 2026-12-29），别「修」成 40。
+     */
     private static final int ANVIL_SLOW_TICKS = 30;
     private static final String DEFAULT_SOUND_CLICK = "minecraft:ui.button.click";
     private static final String DEFAULT_SOUND_SUCCESS = "minecraft:entity.experience_orb.pickup";
     private static final String DEFAULT_SOUND_FAIL = "minecraft:block.vault.reject_rewarded_player";
     private static final int DEFAULT_PLAYER_PAGE_SIZE = 8;
+
+    /**
+     * 「功能与福利」里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
+     * 领到了自己看。三端的文案逐字相同。
+     */
+    enum Welfare {
+        FOOD("免费食物", "点击领取免费食物"),
+        BOW("免费弓", "点击领取免费弓"),
+        ARROW("免费箭矢", "点击领取免费箭矢");
+
+        final String label;
+        final String hover;
+
+        Welfare(String label, String hover) {
+            this.label = label;
+            this.hover = hover;
+        }
+    }
 
     private final MenuConfig cfg = new MenuConfig();
 
@@ -131,6 +169,9 @@ final class MenuFlow {
      */
     private final Map<UUID, Long> lastAnvil = new ConcurrentHashMap<>();
 
+    /** 福利 →（玩家 UUID → 上次领取成功时的毫秒时间戳）。成功那一刻才记；退服不清。并发容器的理由同 lastAnvil。 */
+    private final Map<Welfare, Map<UUID, Long>> lastWelfare = new EnumMap<>(Welfare.class);
+
     /** 不想让别人在玩家列表里看到自己好感的玩家（UUID）。只在 global region 线程访问。 */
     private final Set<UUID> hiddenKarma = new HashSet<>();
 
@@ -139,6 +180,9 @@ final class MenuFlow {
 
     /** 主菜单「组队」按钮点了去哪。没接（功能关着、或 TeamFlow 没建）就不显示这个按钮。 */
     private Consumer<Player> teamOpener;
+
+    /** 主类接上组队时非 null：这个玩家有没有队伍（有的话主菜单那颗按钮叫「我的队伍」）。 */
+    private Predicate<Player> inTeam = p -> false;
 
     private final NetherLinkPlugin plugin;
 
@@ -149,6 +193,11 @@ final class MenuFlow {
     /** 接上「组队」按钮：TeamFlow 建好后由主类调用，不调就不显示。 */
     void setTeamOpener(Consumer<Player> opener) {
         this.teamOpener = opener;
+    }
+
+    /** 接上「这个人有没有队伍」：主菜单的「组队」按钮在已经有队伍时叫「我的队伍」。不接就当谁都没有队伍。 */
+    void setTeamProbe(Predicate<Player> probe) {
+        this.inTeam = probe;
     }
 
     MenuConfig config() {
@@ -162,6 +211,7 @@ final class MenuFlow {
         cfg.title = text(c, "menu-title", DEFAULT_TITLE);
         cfg.itemTeleportPlayer = text(c, "menu-item-teleport-player", DEFAULT_ITEM_TELEPORT_PLAYER);
         cfg.itemTeleportDeath = text(c, "menu-item-teleport-death", DEFAULT_ITEM_TELEPORT_DEATH);
+        cfg.itemTeleportRespawn = text(c, "menu-item-teleport-respawn", DEFAULT_ITEM_TELEPORT_RESPAWN);
         cfg.itemShowItem = text(c, "menu-item-show-item", DEFAULT_ITEM_SHOW_ITEM);
         cfg.giftEnable = c.getBoolean("menu-gift-enable", true);
         cfg.itemGift = text(c, "menu-item-gift", DEFAULT_ITEM_GIFT);
@@ -170,12 +220,19 @@ final class MenuFlow {
         cfg.playerPageSize = c.getInt("menu-player-page-size", DEFAULT_PLAYER_PAGE_SIZE);
         cfg.enderChestEnable = c.getBoolean("menu-ender-chest-enable", true);
         cfg.itemEnderChest = text(c, "menu-item-ender-chest", DEFAULT_ITEM_ENDER_CHEST);
+        cfg.itemWelfare = text(c, "menu-item-welfare", DEFAULT_ITEM_WELFARE);
         cfg.clickSound = sound(c, "menu-sound-click", DEFAULT_SOUND_CLICK);
         cfg.successSound = sound(c, "menu-sound-success", DEFAULT_SOUND_SUCCESS);
         cfg.failSound = sound(c, "menu-sound-fail", DEFAULT_SOUND_FAIL);
         cfg.anvilEnable = c.getBoolean("menu-anvil-enable", false);
         cfg.itemAnvil = text(c, "menu-item-anvil", DEFAULT_ITEM_ANVIL);
         cfg.anvilCooldownSec = Math.max(0L, c.getLong("menu-anvil-cooldown", DEFAULT_ANVIL_COOLDOWN));
+        cfg.foodEnable = c.getBoolean("menu-food-enable", false);
+        cfg.foodCooldownSec = Math.max(0L, c.getLong("menu-food-cooldown", DEFAULT_WELFARE_COOLDOWN));
+        cfg.bowEnable = c.getBoolean("menu-bow-enable", false);
+        cfg.bowCooldownSec = Math.max(0L, c.getLong("menu-bow-cooldown", DEFAULT_WELFARE_COOLDOWN));
+        cfg.arrowEnable = c.getBoolean("menu-arrow-enable", false);
+        cfg.arrowCooldownSec = Math.max(0L, c.getLong("menu-arrow-cooldown", DEFAULT_WELFARE_COOLDOWN));
     }
 
     /** 读 {@code menu-data.yml}（隐藏了好感的名单）。没有这个文件、或它坏了，都当没人隐藏。 */
@@ -305,10 +362,14 @@ final class MenuFlow {
         return false;
     }
 
-    /** 触发菜单：私聊主菜单（global region 线程）。 */
+    /**
+     * 触发菜单：私聊主菜单（global region 线程）。一共四行：表头、三个传送并排、「组队」（有队伍时是「我的队伍」）
+     * 和「功能与福利」、好感行。
+     */
     void openMainMenu(Player player) {
         try {
             player.sendMessage(menuHeader(cfg.title, NamedTextColor.GOLD));
+            // 传送三项并排：两个五字按钮加一个六字按钮，默认聊天宽度放得下
             player.sendMessage(Component.text()
                     .append(Component.text(" "))
                     .append(menuButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA,
@@ -316,49 +377,72 @@ final class MenuFlow {
                     .append(Component.text(" "))
                     .append(menuButton(cfg.itemTeleportDeath, NamedTextColor.LIGHT_PURPLE,
                             deathHover(player), this::teleportToDeath))
-                    .build());
-            // 第三、四项各占一行 —— 几个按钮挤一行会超宽
-            player.sendMessage(Component.text()
                     .append(Component.text(" "))
-                    .append(menuButton(cfg.itemShowItem, NamedTextColor.YELLOW,
-                            Component.text("把手上的物品展示给全服"), this::showHeldItem))
+                    .append(menuButton(cfg.itemTeleportRespawn, NamedTextColor.GREEN,
+                            respawnHover(player), this::teleportToRespawn))
                     .build());
-            if (cfg.giftEnable) {
-                player.sendMessage(Component.text()
-                        .append(Component.text(" "))
-                        .append(menuButton(cfg.itemGift, NamedTextColor.YELLOW,
-                                Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
-                                p -> sendPlayerMenu(p, 1, true)))
-                        .build());
-            }
+            TextComponent.Builder row = Component.text().append(Component.text(" "));
             if (teamOpener != null) {
-                // 第五项：组队。只是入口，点进去的全在 TeamFlow
-                player.sendMessage(Component.text()
-                        .append(Component.text(" "))
-                        .append(menuButton(cfg.itemTeam, NamedTextColor.BLUE,
-                                Component.text(TeamData.Text.H_TEAM_BUTTON), teamOpener))
-                        .build());
+                // 「组队」只是入口，点进去的全在 TeamFlow；已经有队伍的人这颗按钮叫「我的队伍」，点了直接进队伍面板
+                boolean mine = inTeam.test(player);
+                row.append(menuButton(mine ? TeamData.Text.MY_TEAM : cfg.itemTeam, NamedTextColor.BLUE,
+                                Component.text(mine ? TeamData.Text.H_MY_TEAM_BUTTON : TeamData.Text.H_TEAM_BUTTON),
+                                teamOpener))
+                        .append(Component.text("  "));
             }
-            if (cfg.enderChestEnable) {
-                // 末影箱：打开的就是原版那个界面，里面是自己的东西
-                player.sendMessage(Component.text()
-                        .append(Component.text(" "))
-                        .append(menuButton(cfg.itemEnderChest, NamedTextColor.DARK_PURPLE,
-                                Component.text("打开自己的末影箱"), this::openEnderChest))
-                        .build());
-            }
-            if (cfg.anvilEnable) {
-                // 整活：天上掉铁砧。默认关着，想要的服务器自己打开
-                player.sendMessage(Component.text()
-                        .append(Component.text(" "))
-                        .append(menuButton(cfg.itemAnvil, NamedTextColor.GRAY,
-                                Component.text("天上掉个铁砧下来，注意查收"),
-                                this::dropAnvil))
-                        .build());
-            }
+            row.append(menuButton(cfg.itemWelfare, NamedTextColor.YELLOW,
+                    Component.text("末影箱、展示与赠送、免费福利"), this::openWelfareMenu));
+            player.sendMessage(row.build());
             sendKarmaLine(player);
         } catch (Exception e) {
             plugin.getLogger().warning("NetherLink: 发送菜单失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /**
+     * 「功能与福利」页：末影箱、展示、赠送在一块儿，开了的免费福利跟在后面，每行 {@value #WELFARE_PER_ROW} 个按钮。
+     * 福利按钮的悬停只有一句「点击领取……」：发的是什么不剧透（彩蛋），领到了自己看。
+     */
+    private void openWelfareMenu(Player player) {
+        try {
+            player.sendMessage(menuHeader(cfg.itemWelfare, NamedTextColor.YELLOW));
+            List<Component> items = new ArrayList<>();
+            if (cfg.enderChestEnable) {
+                // 末影箱：打开的就是原版那个界面，里面是自己的东西
+                items.add(menuButton(cfg.itemEnderChest, NamedTextColor.DARK_PURPLE,
+                        Component.text("打开自己的末影箱"), this::openEnderChest));
+            }
+            items.add(menuButton(cfg.itemShowItem, NamedTextColor.YELLOW,
+                    Component.text("把手上的物品展示给全服"), this::showHeldItem));
+            if (cfg.giftEnable) {
+                items.add(menuButton(cfg.itemGift, NamedTextColor.YELLOW,
+                        Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
+                        p -> sendPlayerMenu(p, 1, true)));
+            }
+            for (Welfare w : Welfare.values()) {
+                if (welfareEnabled(w)) {
+                    items.add(menuButton(w.label, NamedTextColor.GREEN,
+                            Component.text(w.hover), p -> giveWelfare(p, w)));
+                }
+            }
+            if (cfg.anvilEnable) {
+                // 整活：天上掉铁砧。默认关着，想要的服务器自己打开
+                items.add(menuButton(cfg.itemAnvil, NamedTextColor.GRAY,
+                        Component.text("天上掉个铁砧下来，注意查收"), this::dropAnvil));
+            }
+            for (int i = 0; i < items.size(); i += WELFARE_PER_ROW) {
+                TextComponent.Builder line = Component.text().append(Component.text(" "));
+                for (Component item : items.subList(i, Math.min(items.size(), i + WELFARE_PER_ROW))) {
+                    line.append(item).append(Component.text(" "));
+                }
+                player.sendMessage(line.build());
+            }
+            player.sendMessage(Component.text()
+                    .append(Component.text(" "))
+                    .append(menuButton("返回", NamedTextColor.GRAY, Component.text("回到主菜单"), this::openMainMenu))
+                    .build());
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送「功能与福利」失败（" + player.getName() + "）: " + e);
         }
     }
 
@@ -381,7 +465,7 @@ final class MenuFlow {
                 .build());
     }
 
-    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后重开主菜单（开关和那句提示要换）。 */
+    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后只重发好感那一行（开关和那句提示都在那一行里）。 */
     private void toggleKarmaHidden(Player player) {
         UUID id = player.getUniqueId();
         boolean hidden = !hiddenKarma.contains(id);
@@ -394,7 +478,7 @@ final class MenuFlow {
         player.sendMessage(Component.text(hidden
                 ? "已隐藏：别人在玩家列表里看不到你的好感。"
                 : "已公开：别人在玩家列表里能看到你的好感。", NamedTextColor.GRAY));
-        openMainMenu(player);
+        sendKarmaLine(player);
     }
 
     /** 打开自己的末影箱：就是原版末影箱那个界面，里面是这个玩家自己的东西。 */
@@ -415,7 +499,7 @@ final class MenuFlow {
      * 整活：领一个「免费」铁砧 —— 在头顶上方 {@value #ANVIL_HEIGHT} 格放一个铁砧方块，原版的重力会自己让它掉下来
      * （落到地上就是一个真的铁砧）。头顶那一段有一格挡着、或者落点高出世界顶，就「投递不可达」；冷却单独记
      * （{@code menu-anvil-cooldown}），成功那一刻才起算，退服不清。顺手给 1.5 秒缓慢 IV（不显示粒子与图标），
-     * 这段时间正好罩住铁砧落下来。
+     * 罩住落下的大半程；最后一点时间特意留给玩家反应（见 {@link #ANVIL_SLOW_TICKS}）。
      */
     private void dropAnvil(Player player) {
         long wait = anvilCooldownLeft(player);
@@ -477,6 +561,149 @@ final class MenuFlow {
         }
         long left = cfg.anvilCooldownSec * 1000L - (System.currentTimeMillis() - last);
         return left <= 0 ? 0L : (left + 999) / 1000;
+    }
+
+    private boolean welfareEnabled(Welfare w) {
+        return switch (w) {
+            case FOOD -> cfg.foodEnable;
+            case BOW -> cfg.bowEnable;
+            case ARROW -> cfg.arrowEnable;
+        };
+    }
+
+    private long welfareCooldownSec(Welfare w) {
+        return switch (w) {
+            case FOOD -> cfg.foodCooldownSec;
+            case BOW -> cfg.bowCooldownSec;
+            case ARROW -> cfg.arrowCooldownSec;
+        };
+    }
+
+    /**
+     * 领一份免费福利：先看自己的冷却，再把东西放进背包（满了掉在脚边）；成功那一刻才记冷却，退服不清。
+     * 发的是什么这里不写 —— 玩家领到自己看。
+     */
+    private void giveWelfare(Player player, Welfare w) {
+        long wait = welfareCooldownLeft(player, w);
+        if (wait > 0) {
+            sendFail(player, Component.text(w.label + " 刚领过，请 " + wait + " 秒后再来。", NamedTextColor.RED));
+            return;
+        }
+        // 动背包要在玩家自己所在的线程上做（Folia；点击回调在 global region 线程上）
+        player.getScheduler().run(plugin, task -> {
+            try {
+                Map<Integer, ItemStack> left = player.getInventory().addItem(welfareItem(w));
+                for (ItemStack drop : left.values()) {
+                    player.getWorld().dropItemNaturally(player.getLocation(), drop);
+                }
+                lastWelfare.computeIfAbsent(w, k -> new ConcurrentHashMap<>())
+                        .put(player.getUniqueId(), System.currentTimeMillis());
+                player.sendMessage(Component.text(left.isEmpty() ? "领取成功，注意查收。" : "背包满了，掉在了脚边，注意查收。",
+                        NamedTextColor.GREEN));
+                playSuccess(player);
+            } catch (Exception e) {
+                plugin.getLogger().warning("NetherLink: 发放福利失败（" + player.getName() + "）: " + e);
+                sendFail(player, Component.text("没能发放，请稍后再试。", NamedTextColor.RED));
+            }
+        }, null);
+    }
+
+    /** 还要等几秒才能再领这份福利（向上取整）；0 = 现在就能。冷却 0 或负数 = 不设冷却。 */
+    private long welfareCooldownLeft(Player player, Welfare w) {
+        long cooldown = welfareCooldownSec(w);
+        if (cooldown <= 0) {
+            return 0L;
+        }
+        Map<UUID, Long> last = lastWelfare.get(w);
+        Long at = last == null ? null : last.get(player.getUniqueId());
+        if (at == null) {
+            return 0L;
+        }
+        long left = cooldown * 1000L - (System.currentTimeMillis() - at);
+        return left <= 0 ? 0L : (left + 999) / 1000;
+    }
+
+    /** 一份福利长什么样（物品、模型、名字、说明都是用户 2026-12-29 给的 give 指令，原样搬过来）。 */
+    private static ItemStack welfareItem(Welfare w) {
+        ItemStack stack = new ItemStack(switch (w) {
+            case FOOD -> Material.FISHING_ROD;
+            case BOW -> Material.FLINT_AND_STEEL;
+            case ARROW -> Material.SNOWBALL;
+        });
+        ItemMeta meta = stack.getItemMeta();
+        switch (w) {
+            case FOOD -> {
+                meta.setItemModel(NamespacedKey.minecraft("cooked_beef"));
+                meta.customName(Component.text("牛排").decoration(TextDecoration.ITALIC, false));
+                meta.lore(List.of(Component.text("右键获取美味食物", NamedTextColor.GRAY)
+                        .decoration(TextDecoration.ITALIC, false)));
+            }
+            case BOW -> {
+                meta.setItemModel(NamespacedKey.minecraft("bow"));
+                meta.customName(Component.text("引火弓", NamedTextColor.GOLD).decoration(TextDecoration.ITALIC, false));
+                meta.lore(List.of(Component.text("右键开火 · 小心走火", NamedTextColor.RED)
+                        .decoration(TextDecoration.ITALIC, false)));
+            }
+            case ARROW -> {
+                meta.setItemModel(NamespacedKey.minecraft("arrow"));
+                meta.itemName(Component.text("箭"));
+                meta.setMaxStackSize(65);
+            }
+            default -> {
+            }
+        }
+        stack.setItemMeta(meta);
+        if (w == Welfare.BOW) {
+            stack.setData(DataComponentTypes.MAX_DAMAGE, 16);   // 耐久按给的改成 16
+        }
+        stack.setAmount(w == Welfare.ARROW ? 65 : 1);
+        return stack;
+    }
+
+    /**
+     * 重生点 = 死了会复活的地方：设过床 / 重生锚就是那儿；没设过就是主世界的世界出生点（原版重生也是这样）。
+     * 所在维度没加载就当不可用（返回 null）。
+     *
+     * <p>用 {@code getPotentialRespawnLocation()} 而不是 {@code getRespawnLocation()}：26.3 的 Paper API 里后者的
+     * 默认实现调用的是一个没在接口里声明的方法（{@code getRespawnLocation(boolean)}），前者虽然标了弃用但一直在。
+     */
+    private Location respawnTarget(Player player) {
+        Location loc = player.getPotentialRespawnLocation();
+        if (loc != null) {
+            return loc.getWorld() == null ? null : loc;
+        }
+        List<World> worlds = Bukkit.getWorlds();
+        return worlds.isEmpty() ? null : worlds.get(0).getSpawnLocation();
+    }
+
+    /** 「传送重生点」的悬停：重生点的维度与坐标；没设过床 / 重生锚就写明是世界出生点。 */
+    private Component respawnHover(Player player) {
+        if (player.getPotentialRespawnLocation() == null) {
+            return Component.text("未设置床或重生锚，将传送到世界出生点");
+        }
+        Location loc = respawnTarget(player);
+        if (loc == null) {
+            return Component.text("传送到重生点（所在世界已不可用）");
+        }
+        return Component.text("传送到重生点：" + loc.getWorld().getKey() + " "
+                + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ());
+    }
+
+    /** 传送到重生点（死了会复活的地方）。与另两个传送一样过共用冷却、成功才全服播报。 */
+    private void teleportToRespawn(Player player) {
+        Location dest = respawnTarget(player);
+        if (dest == null) {
+            sendFail(player, Component.text("重生点所在世界已不可用。", NamedTextColor.RED));
+            return;
+        }
+        if (!cooldownOk(player)) {
+            sendFail(player, Component.text("传送太频繁，请稍候。", NamedTextColor.RED));
+            return;
+        }
+        teleportAndAnnounce(player, dest, Component.text()
+                .append(Component.text(player.getName(), NamedTextColor.AQUA))
+                .append(Component.text(" 已传送到重生点", NamedTextColor.YELLOW))
+                .build());
     }
 
     /** 没办成的提示：一句话 + 失败音（取消赠送、隐藏 / 公开好感这类中性操作不走这里）。 */
@@ -918,5 +1145,6 @@ final class MenuFlow {
     void clear() {
         lastAction.clear();
         lastAnvil.clear();
+        lastWelfare.clear();
     }
 }
