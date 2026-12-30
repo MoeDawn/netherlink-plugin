@@ -56,11 +56,11 @@ import org.bukkit.potion.PotionEffectType;
  * 本地菜单（全在 MC 端完成，离线可用；不消耗好感）。
  *
  * <p>三端（Paper / Fabric / NeoForge）同一份行为，文案逐字相同：触发词<b>整条相等</b>
- * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报。主菜单四行（2026-12-29 重排）：
- * 表头；「传送到玩家」「传送到死亡点」「传送到重生点」并排一行；「组队」（已经有队伍时叫「我的队伍」，
- * 2026-12-28 起的本地队伍，规则与文案在 TeamData）和「功能与福利」一行；最下面一行是自己的好感
- * 和「隐藏 / 公开」开关。「功能与福利」页里是末影箱（打开原版的末影箱界面）、展示手上的物品、
- * 赠送手上的物品，后面跟着开了的免费福利（{@link Welfare}，整活，默认关，各自冷却）——
+ * （英文不区分大小写，排在唤醒词之前）、触发后就地消费不上报。聊天菜单与 G 键菜单（弹窗）是同一套导航
+ * （2026-12-30）：根菜单两行五个入口「传送」「组队」（已经有队伍时叫「我的队伍」，2026-12-28 起的本地队伍，
+ * 规则与文案在 TeamData）「功能」「福利」「我的好感」，每页末尾白色「返回」回上一级。「传送」页是传送到玩家 /
+ * 将其他玩家传送过来（都要对方同意）/ 死亡点 / 重生点；「功能」页是末影箱（打开原版的末影箱界面）、展示手上的物品、
+ * 赠送手上的物品；「福利」页是开了的免费福利（{@link Welfare}，整活，默认关，各自冷却）——
  * 「领取免费铁砧」（{@code menu-anvil-enable}）也在这一页，从头顶上方 20 格掉一个铁砧下来，
  * 冷却单独记（{@code menu-anvil-cooldown}，默认 120 秒）。重生点 = 死了会复活的地方：设过床 / 重生锚
  * 就是那儿，没设过就是主世界的世界出生点。玩家列表分页，翻页时重查在线名单，目标按名字捕获（不信序号），
@@ -100,7 +100,6 @@ final class MenuFlow {
         String itemGift = "赠送手上的物品";
         String itemTeam = TeamData.Text.DEFAULT_LABEL;
         String itemEnderChest = "末影箱";
-        String itemWelfare = "功能与福利";
         boolean giftEnable = true;
         long cooldownSec = 3L;
         int playerPageSize = 8;   // 玩家列表每页几人；0 或负数 = 不分页
@@ -131,11 +130,10 @@ final class MenuFlow {
     private static final String DEFAULT_ITEM_GIFT = "赠送手上的物品";
     private static final String DEFAULT_ITEM_TEAM = TeamData.Text.DEFAULT_LABEL;
     private static final String DEFAULT_ITEM_ENDER_CHEST = "末影箱";
-    private static final String DEFAULT_ITEM_WELFARE = "功能与福利";
     private static final String DEFAULT_ITEM_ANVIL = "领取免费铁砧";
     private static final long DEFAULT_ANVIL_COOLDOWN = 120L;
     private static final long DEFAULT_WELFARE_COOLDOWN = 120L;
-    /** 「功能与福利」页每行最多几个按钮（再多一行放不下）。 */
+    /** 聊天版「功能」「福利」页每行最多几个按钮（再多一行放不下）。 */
     private static final int WELFARE_PER_ROW = 3;
     /** 弹窗页（根菜单与各子页）的按钮排几列。 */
     static final int DIALOG_COLUMNS = 2;
@@ -152,7 +150,7 @@ final class MenuFlow {
     private static final int DEFAULT_PLAYER_PAGE_SIZE = 8;
 
     /**
-     * 「功能与福利」里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
+     * 「福利」页里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
      * 领到了自己看。三端的文案逐字相同。发的东西按用户给的 give 指令原文记在 {@link Give} 里，由游戏自己解析。
      */
     enum Welfare {
@@ -254,7 +252,6 @@ final class MenuFlow {
         cfg.playerPageSize = c.getInt("menu-player-page-size", DEFAULT_PLAYER_PAGE_SIZE);
         cfg.enderChestEnable = c.getBoolean("menu-ender-chest-enable", true);
         cfg.itemEnderChest = text(c, "menu-item-ender-chest", DEFAULT_ITEM_ENDER_CHEST);
-        cfg.itemWelfare = text(c, "menu-item-welfare", DEFAULT_ITEM_WELFARE);
         cfg.clickSound = sound(c, "menu-sound-click", DEFAULT_SOUND_CLICK);
         cfg.successSound = sound(c, "menu-sound-success", DEFAULT_SOUND_SUCCESS);
         cfg.failSound = sound(c, "menu-sound-fail", DEFAULT_SOUND_FAIL);
@@ -398,50 +395,69 @@ final class MenuFlow {
         return false;
     }
 
+    /** 聊天版根菜单五个入口的悬停：与 G 键根菜单那张表（DialogMenu.ROOT_BUTTONS）逐字相同（守卫比对）。 */
+    static final String H_TELEPORT = "传送到玩家、死亡点、重生点，或把别人拉过来";
+    static final String H_TOOLS = "末影箱、展示与赠送";
+    static final String H_WELFARE = "免费福利，点开看看";
+    static final String H_KARMA = "看看自己的好感，可以隐藏或公开";
+    /** 聊天页底部「返回」的悬停：回根菜单 / 回上一页。 */
+    static final String H_BACK_ROOT = "回到主菜单";
+    static final String H_BACK_PAGE = "回到上一页";
+
     /**
-     * 触发菜单：私聊主菜单（global region 线程）。一共四行：表头、三个传送并排、「组队」（有队伍时是「我的队伍」）
-     * 和「功能与福利」、好感行。
+     * 触发菜单：聊天版根菜单（global region 线程）。入口与 G 键菜单的根菜单同一套（2026-12-30）：三行 —— 表头；
+     * 「传送」「组队」（有队伍时是「我的队伍」）「功能」；「福利」「我的好感」。每一页末尾的白色「返回」回上一级。
      */
     void openMainMenu(Player player) {
         try {
             player.sendMessage(menuHeader(cfg.title, NamedTextColor.GOLD));
-            // 传送三项并排：两个五字按钮加一个六字按钮，默认聊天宽度放得下
-            player.sendMessage(Component.text()
-                    .append(Component.text(" "))
-                    .append(menuButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA,
-                            teleportPlayerHover(player), p -> sendPlayerMenu(p, 1, false)))
-                    .append(Component.text(" "))
-                    .append(menuButton(cfg.itemTeleportDeath, NamedTextColor.LIGHT_PURPLE,
-                            deathHover(player), this::teleportToDeath))
-                    .append(Component.text(" "))
-                    .append(menuButton(cfg.itemTeleportRespawn, NamedTextColor.GREEN,
-                            respawnHover(player), this::teleportToRespawn))
-                    .build());
-            TextComponent.Builder row = Component.text().append(Component.text(" "));
+            TextComponent.Builder first = Component.text().append(Component.text(" "));
+            first.append(menuButton(D_TELEPORT, NamedTextColor.AQUA, Component.text(H_TELEPORT), this::sendTeleportPage))
+                    .append(Component.text(" "));
             if (teamOpener != null) {
-                // 「组队」只是入口，点进去的全在 TeamFlow；已经有队伍的人这颗按钮叫「我的队伍」，点了直接进队伍面板
+                // 「组队」只是入口，点进去的全在 TeamFlow（弹窗）；已经有队伍的人这颗按钮叫「我的队伍」，点了直接进队伍面板
                 boolean mine = inTeam.test(player);
-                row.append(menuButton(mine ? TeamData.Text.MY_TEAM : cfg.itemTeam, NamedTextColor.BLUE,
+                first.append(menuButton(mine ? TeamData.Text.MY_TEAM : cfg.itemTeam, NamedTextColor.BLUE,
                                 Component.text(mine ? TeamData.Text.H_MY_TEAM_BUTTON : TeamData.Text.H_TEAM_BUTTON),
                                 teamOpener))
-                        .append(Component.text("  "));
+                        .append(Component.text(" "));
             }
-            row.append(menuButton(cfg.itemWelfare, NamedTextColor.YELLOW,
-                    Component.text("末影箱、展示与赠送、免费福利"), this::openWelfareMenu));
-            player.sendMessage(row.build());
-            sendKarmaLine(player);
+            first.append(menuButton(D_TOOLS, NamedTextColor.YELLOW, Component.text(H_TOOLS), this::sendToolsPage));
+            player.sendMessage(first.build());
+            player.sendMessage(Component.text()
+                    .append(Component.text(" "))
+                    .append(menuButton(D_WELFARE, NamedTextColor.GREEN, Component.text(H_WELFARE), this::sendWelfarePage))
+                    .append(Component.text(" "))
+                    .append(menuButton(D_KARMA, NamedTextColor.GRAY, Component.text(H_KARMA), this::sendKarmaPage))
+                    .build());
         } catch (Exception e) {
             plugin.getLogger().warning("NetherLink: 发送菜单失败（" + player.getName() + "）: " + e);
         }
     }
 
-    /**
-     * 「功能与福利」页：末影箱、展示、赠送在一块儿，开了的免费福利跟在后面，每行 {@value #WELFARE_PER_ROW} 个按钮。
-     * 福利按钮的悬停只有一句「点击领取……」：发的是什么不剧透（彩蛋），领到了自己看。
-     */
-    private void openWelfareMenu(Player player) {
+    /** 聊天版「传送」页：传送到玩家 / 将其他玩家传送过来 / 死亡点 / 重生点（一行两个）；底部「返回」回根菜单。 */
+    private void sendTeleportPage(Player player) {
         try {
-            player.sendMessage(menuHeader(cfg.itemWelfare, NamedTextColor.YELLOW));
+            player.sendMessage(menuHeader(D_TELEPORT, NamedTextColor.AQUA));
+            sendRows(player, List.of(
+                    menuButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA, teleportPlayerHover(player),
+                            p -> sendPlayerMenu(p, 1, ListMode.TPA)),
+                    menuButton(D_TPAHERE, NamedTextColor.AQUA, Component.text(H_D_TPAHERE),
+                            p -> sendPlayerMenu(p, 1, ListMode.TPAHERE)),
+                    menuButton(cfg.itemTeleportDeath, NamedTextColor.LIGHT_PURPLE, deathHover(player),
+                            this::teleportToDeath),
+                    menuButton(cfg.itemTeleportRespawn, NamedTextColor.GREEN, respawnHover(player),
+                            this::teleportToRespawn)), 2);
+            player.sendMessage(chatBack(H_BACK_ROOT, this::openMainMenu));
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送「传送」页失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /** 聊天版「功能」页：末影箱、展示、赠送在一块儿，每行 {@value #WELFARE_PER_ROW} 个按钮；底部「返回」回根菜单。 */
+    private void sendToolsPage(Player player) {
+        try {
+            player.sendMessage(menuHeader(D_TOOLS, NamedTextColor.YELLOW));
             List<Component> items = new ArrayList<>();
             if (cfg.enderChestEnable) {
                 // 末影箱：打开的就是原版那个界面，里面是自己的东西
@@ -453,8 +469,23 @@ final class MenuFlow {
             if (cfg.giftEnable) {
                 items.add(menuButton(cfg.itemGift, NamedTextColor.YELLOW,
                         Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
-                        p -> sendPlayerMenu(p, 1, true)));
+                        p -> sendPlayerMenu(p, 1, ListMode.GIFT)));
             }
+            sendRows(player, items, WELFARE_PER_ROW);
+            player.sendMessage(chatBack(H_BACK_ROOT, this::openMainMenu));
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送「功能」页失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /**
+     * 聊天版「福利」页：开了的免费福利跟在后面，每行 {@value #WELFARE_PER_ROW} 个按钮；一项都没开就直说。
+     * 福利按钮的悬停只有一句「点击领取……」：发的是什么不剧透（彩蛋），领到了自己看。
+     */
+    private void sendWelfarePage(Player player) {
+        try {
+            player.sendMessage(menuHeader(D_WELFARE, NamedTextColor.GREEN));
+            List<Component> items = new ArrayList<>();
             for (Welfare w : Welfare.values()) {
                 if (welfareEnabled(w)) {
                     items.add(menuButton(w.label, NamedTextColor.GREEN,
@@ -466,23 +497,45 @@ final class MenuFlow {
                 items.add(menuButton(cfg.itemAnvil, NamedTextColor.GREEN,
                         Component.text("点击派送铁砧"), this::dropAnvil));
             }
-            for (int i = 0; i < items.size(); i += WELFARE_PER_ROW) {
-                TextComponent.Builder line = Component.text().append(Component.text(" "));
-                for (Component item : items.subList(i, Math.min(items.size(), i + WELFARE_PER_ROW))) {
-                    line.append(item).append(Component.text(" "));
-                }
-                player.sendMessage(line.build());
+            if (items.isEmpty()) {
+                player.sendMessage(Component.text("  " + D_NO_WELFARE, NamedTextColor.GRAY));
             }
-            player.sendMessage(Component.text()
-                    .append(Component.text(" "))
-                    .append(menuButton("返回", NamedTextColor.RED, Component.text("回到主菜单"), this::openMainMenu))
-                    .build());
+            sendRows(player, items, WELFARE_PER_ROW);
+            player.sendMessage(chatBack(H_BACK_ROOT, this::openMainMenu));
         } catch (Exception e) {
-            plugin.getLogger().warning("NetherLink: 发送「功能与福利」失败（" + player.getName() + "）: " + e);
+            plugin.getLogger().warning("NetherLink: 发送「福利」页失败（" + player.getName() + "）: " + e);
         }
     }
 
-    /** 主菜单最后一行：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）+ 隐藏 / 公开开关。 */
+    /** 聊天版「我的好感」页：好感那一行（数值 + 隐藏 / 公开开关）；底部「返回」回根菜单。 */
+    private void sendKarmaPage(Player player) {
+        try {
+            player.sendMessage(menuHeader(D_KARMA, NamedTextColor.GRAY));
+            sendKarmaLine(player);
+            player.sendMessage(chatBack(H_BACK_ROOT, this::openMainMenu));
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送「我的好感」页失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /** 聊天页的按钮每行几个往下排（默认聊天宽度放不下更多），每行前后各一个空格。 */
+    private static void sendRows(Player player, List<Component> items, int perRow) {
+        for (int i = 0; i < items.size(); i += perRow) {
+            TextComponent.Builder line = Component.text().append(Component.text(" "));
+            for (Component item : items.subList(i, Math.min(items.size(), i + perRow))) {
+                line.append(item).append(Component.text(" "));
+            }
+            player.sendMessage(line.build());
+        }
+    }
+
+    /** 聊天页底部的白色「返回」：回哪一页由调用方给（上一级）。 */
+    private Component chatBack(String hover, Consumer<Player> back) {
+        return menuButton(D_BACK, NamedTextColor.WHITE, Component.text(hover), back);
+    }
+
+    /** 「我的好感」页里好感那一行（聊天版与弹窗版各画各的）：自己的好感（没连上 AstrBot 就说查不了，连着但还没推来就直说）
+     * + 隐藏 / 公开开关。 */
     private void sendKarmaLine(Player player) {
         Integer karma = plugin.karmaOf(player.getName());
         boolean hidden = hiddenKarma.contains(player.getUniqueId());
@@ -497,11 +550,14 @@ final class MenuFlow {
                 .append(menuButton(hidden ? "公开我的好感" : "隐藏我的好感", NamedTextColor.GRAY,
                         Component.text(hidden ? "点一下：别人在玩家列表里就能看到你的好感"
                                 : "点一下：别人在玩家列表里就看不到你的好感"),
-                        this::toggleKarmaHidden))
+                        p -> {
+                            toggleKarmaHidden(p);
+                            sendKarmaPage(p);   // 重开本页，「返回」还在
+                        }))
                 .build());
     }
 
-    /** 切换「别人能不能在玩家列表里看到我的好感」，存盘后只重发好感那一行（开关和那句提示都在那一行里）。 */
+    /** 切换「别人能不能在玩家列表里看到我的好感」：存盘、说一句。之后重开哪一页（聊天版 / 弹窗版）由调用方定。 */
     private void toggleKarmaHidden(Player player) {
         UUID id = player.getUniqueId();
         boolean hidden = !hiddenKarma.contains(id);
@@ -514,7 +570,6 @@ final class MenuFlow {
         player.sendMessage(Component.text(hidden
                 ? "已隐藏：别人在玩家列表里看不到你的好感。"
                 : "已公开：别人在玩家列表里能看到你的好感。", NamedTextColor.GRAY));
-        sendKarmaLine(player);
     }
 
     /** 打开自己的末影箱：就是原版末影箱那个界面，里面是这个玩家自己的东西。 */
@@ -840,19 +895,19 @@ final class MenuFlow {
     }
 
     /**
-     * 第二层：列出在线玩家（分页，每项一个按钮）+ 翻页与返回。
+     * 聊天版玩家列表（分页，每项一个按钮）+ 翻页与返回：传送到对方身边 / 请对方过来 / 赠送手上的物品共用一页，
+     * 用途由 mode 决定（与弹窗版 showDialogPlayerList 同一套）。
      *
-     * @param gift 从「赠送手上的物品」进来的：点谁就是要把手上的东西送给谁（先私聊确认）
+     * @param mode 点了名单里的人是干什么（前两种要对方同意）；「返回」回传送页，赠送的回功能页
      */
-    private void sendPlayerMenu(Player player, int page, boolean gift) {
+    private void sendPlayerMenu(Player player, int page, ListMode mode) {
         try {
             List<Player> targets = menuTargets(player);
             int total = targets.size();
             int size = pageSize();
             int pages = pageCount(total, size);
             int current = Math.min(Math.max(1, page), pages);
-            player.sendMessage(menuHeader(gift ? cfg.itemGift : cfg.itemTeleportPlayer,
-                    NamedTextColor.AQUA));
+            player.sendMessage(menuHeader(listTitle(mode), NamedTextColor.AQUA));
             if (total == 0) {
                 player.sendMessage(Component.text("  当前没有其他在线玩家。", NamedTextColor.GRAY));
             } else {
@@ -861,7 +916,7 @@ final class MenuFlow {
                     info.append("第 ").append(current).append('/').append(pages).append(" 页 · ");
                 }
                 info.append("共 ").append(total).append(" 人在线");
-                if (gift) {
+                if (mode == ListMode.GIFT) {
                     ItemStack held = player.getInventory().getItemInMainHand();
                     // 手上没东西也让看名单（点了会提示），但先说清楚现在送不出什么
                     info.append(held == null || held.getType().isAir()
@@ -878,10 +933,10 @@ final class MenuFlow {
                             .append(Component.text(" "))
                             .append(menuButton(name, NamedTextColor.GREEN, entityHover(target, name),
                                     p -> {
-                                        if (gift) {
+                                        if (mode == ListMode.GIFT) {
                                             askGift(p, name, current);
                                         } else {
-                                            teleportToPlayerByName(p, name, current);
+                                            teleportToPlayerByName(p, name, current, mode);
                                         }
                                     }))
                             .append(karmaSuffix(target))
@@ -891,16 +946,17 @@ final class MenuFlow {
             TextComponent.Builder nav = Component.text().append(Component.text(" "));
             if (total > 0 && current > 1) {
                 nav.append(menuButton("上一页", NamedTextColor.AQUA, Component.text("看上一页"),
-                                p -> sendPlayerMenu(p, current - 1, gift)))
+                                p -> sendPlayerMenu(p, current - 1, mode)))
                         .append(Component.text(" "));
             }
             if (total > 0 && current < pages) {
                 nav.append(menuButton("下一页", NamedTextColor.AQUA, Component.text("看下一页"),
-                                p -> sendPlayerMenu(p, current + 1, gift)))
+                                p -> sendPlayerMenu(p, current + 1, mode)))
                         .append(Component.text(" "));
             }
-            nav.append(menuButton("返回", NamedTextColor.RED, Component.text("回到主菜单"),
-                    this::openMainMenu));
+            // 赠送名单是从「功能」页进来的，返回回那儿；另两种回「传送」页
+            nav.append(mode == ListMode.GIFT
+                    ? chatBack(H_BACK_PAGE, this::sendToolsPage) : chatBack(H_BACK_PAGE, this::sendTeleportPage));
             player.sendMessage(nav);
         } catch (Exception e) {
             plugin.getLogger().warning("NetherLink: 发送玩家列表失败（" + player.getName() + "）: " + e);
@@ -994,7 +1050,7 @@ final class MenuFlow {
         Player target = Bukkit.getPlayerExact(targetName);
         if (target == null || !target.isOnline()) {
             sendFail(player, Component.text(targetName + " 已不在线。", NamedTextColor.RED));
-            sendPlayerMenu(player, page, true);   // 名单变了，顺手重开一页
+            sendPlayerMenu(player, page, ListMode.GIFT);   // 名单变了，顺手重开一页
             return;
         }
         ItemStack held = player.getInventory().getItemInMainHand();
@@ -1104,9 +1160,9 @@ final class MenuFlow {
     }
 
     /** 向某玩家发传送请求（2026-12-30 起要对方同意，不再点了就传）。对方不在线时顺手重开当前页。 */
-    private void teleportToPlayerByName(Player player, String targetName, int page) {
-        if (!requestTeleport(player, targetName, ListMode.TPA)) {
-            sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
+    private void teleportToPlayerByName(Player player, String targetName, int page, ListMode mode) {
+        if (!requestTeleport(player, targetName, mode)) {
+            sendPlayerMenu(player, page, mode);   // 名单变了，顺手重开一页
         }
     }
 
@@ -1156,8 +1212,10 @@ final class MenuFlow {
     static final String D_KARMA = "我的好感";
     static final String D_TPAHERE = "将其他玩家传送过来";
     static final String D_BACK = "返回";
+    static final String D_EXIT = "退出";
     static final String H_D_BACK_ROOT = "回到根菜单";
     static final String H_D_BACK = "回到上一页";
+    static final String H_D_EXIT = "关闭菜单，回到游戏";
     static final String H_D_TP_PLAYER = "选一个在线玩家，向 TA 发送请求，TA 同意后你传送过去 · 60 秒内有效";
     static final String H_D_TPAHERE = "选一个在线玩家，向 TA 发送请求，TA 同意后传送过来 · 60 秒内有效";
     static final String H_D_DEATH = "回到上次死亡的地方";
@@ -1307,7 +1365,7 @@ final class MenuFlow {
         };
     }
 
-    /** 弹窗的赠送确认（confirmation）：正文写明把什么送给谁、中间画着那组东西；「取消」回玩家列表。 */
+    /** 弹窗的赠送确认：正文写明把什么送给谁、中间画着那组东西；「返回」回赠送名单（ESC 同）。 */
     private void askGiftDialog(Player player, String targetName, int page) {
         Player target = Bukkit.getPlayerExact(targetName);
         if (target == null || !target.isOnline()) {
@@ -1325,14 +1383,11 @@ final class MenuFlow {
         shown.setAmount(Math.max(1, Math.min(captured.getAmount(), 99)));
         ActionButton yes = dialogButton("确认赠送", NamedTextColor.YELLOW, Component.text(H_D_GIFT_YES),
                 p -> giveHeldTo(p, targetName, captured));
-        ActionButton no = dialogButton("取消", NamedTextColor.GRAY, Component.text("东西不会动"), p -> {
-            p.sendMessage(Component.text("已取消，东西没有动。", NamedTextColor.GRAY));
-            showDialogPlayerList(p, page, ListMode.GIFT);
-        });
+        ActionButton back = dialogBack(p -> showDialogPlayerList(p, page, ListMode.GIFT));
         player.showDialog(dialogConfirm(Component.text(cfg.itemGift, NamedTextColor.AQUA), List.of(
                 DialogBody.plainMessage(Component.text(
                         "把 " + itemText(captured) + " 送给 " + targetName + "？", NamedTextColor.GRAY)),
-                DialogBody.item(shown).showDecorations(true).showTooltip(true).width(64).height(64).build()), yes, no));
+                DialogBody.item(shown).showDecorations(true).showTooltip(true).width(64).height(64).build()), yes, back));
     }
 
     /** 「功能」页：末影箱 / 展示手上的物品 / 赠送手上的物品（按开关显示）。 */
@@ -1369,7 +1424,7 @@ final class MenuFlow {
         player.showDialog(dialogPage(Component.text(D_WELFARE, NamedTextColor.GREEN), body, actions, dialogBackRoot()));
     }
 
-    /** 「我的好感」页：正文是聊天版最后一行那句，按钮是隐藏 / 公开开关；点一下重开本页。 */
+    /** 「我的好感」页：正文是聊天版那一行的数值，按钮是隐藏 / 公开开关；点一下重开本页。 */
     private void showKarmaPage(Player player) {
         Integer karma = plugin.karmaOf(player.getName());
         boolean hidden = hiddenKarma.contains(player.getUniqueId());
@@ -1388,15 +1443,32 @@ final class MenuFlow {
         player.showDialog(dialogPage(Component.text(D_KARMA, NamedTextColor.GRAY), List.of(line), List.of(toggle), dialogBackRoot()));
     }
 
-    /** 弹窗页：标题 + 正文几行 + 按钮两列 + 底部一个退出按钮（「返回」或「关闭」）。队伍菜单（TeamFlow）也用。 */
-    Dialog dialogPage(Component title, List<Component> body, List<ActionButton> actions, ActionButton exit) {
+    /**
+     * 弹窗页：标题 + 正文几行 + 按钮两列（本页按钮，末尾红色「退出」）+ 底部白色「返回」（回上一级）。
+     * 原版把 ESC 绑在底部那个按钮上（ButtonListDialog.onCancel 取 exit_action 的动作）：ESC = 返回。队伍菜单（TeamFlow）也用。
+     */
+    Dialog dialogPage(Component title, List<Component> body, List<ActionButton> actions, ActionButton back) {
         return Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(title)
                         .canCloseWithEscape(true)
                         .pause(false)
                         .body(body.stream().map(DialogBody::plainMessage).toList())
                         .build())
-                .type(DialogType.multiAction(actions, exit, DIALOG_COLUMNS)));
+                .type(DialogType.multiAction(withExit(actions), back, DIALOG_COLUMNS)));
+    }
+
+    /** 本页按钮的后面补一个红色「退出」：不带动作，点了只关对话框、回到游戏（ESC 不走它，走底部的「返回」）。 */
+    static List<ActionButton> withExit(List<ActionButton> actions) {
+        List<ActionButton> grid = new ArrayList<>(actions);
+        grid.add(dialogExit());
+        return grid;
+    }
+
+    /** 弹窗按钮区末尾的「退出」（队伍菜单也用）：不带动作。 */
+    static ActionButton dialogExit() {
+        return ActionButton.builder(Component.text(D_EXIT, NamedTextColor.RED))
+                .tooltip(Component.text(H_D_EXIT))
+                .build();
     }
 
     /** 弹窗按钮（队伍菜单也用）：点了响一声、切到 global region 线程再做事（与聊天按钮同一套）；一次性、一小时内有效。 */
@@ -1423,23 +1495,26 @@ final class MenuFlow {
 
     /** 弹窗底部「返回」，悬停说明回哪一页（队伍菜单用）。 */
     ActionButton dialogBack(String hover, Consumer<Player> back) {
-        return dialogButton(D_BACK, NamedTextColor.RED, Component.text(hover), back);
+        return dialogButton(D_BACK, NamedTextColor.WHITE, Component.text(hover), back);
     }
 
-    /** 弹窗确认框（confirmation）：标题 + 正文 + 左「是」右「否」两个按钮，没有底部退出按钮。 */
-    Dialog dialogConfirm(Component title, List<DialogBody> body, ActionButton yes, ActionButton no) {
+    /**
+     * 弹窗确认框：标题 + 正文 + 「确认」和红色「退出」两个按钮 + 底部白色「返回」（ESC = 返回）。
+     * 原版的 confirmation 类型只有「是 / 否」两个按钮、放不进「退出」，所以用 multi_action。
+     */
+    Dialog dialogConfirm(Component title, List<DialogBody> body, ActionButton yes, ActionButton back) {
         return Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(title)
                         .canCloseWithEscape(true)
                         .pause(false)
                         .body(body)
                         .build())
-                .type(DialogType.confirmation(yes, no)));
+                .type(DialogType.multiAction(withExit(List.of(yes)), back, DIALOG_COLUMNS)));
     }
 
     /** 弹窗底部「返回」到根菜单：根菜单是注册过的静态对话框，客户端本地跳转（show_dialog），不过服务端。 */
     static ActionButton dialogBackRoot() {
-        return ActionButton.builder(Component.text(D_BACK, NamedTextColor.RED))
+        return ActionButton.builder(Component.text(D_BACK, NamedTextColor.WHITE))
                 .tooltip(Component.text(H_D_BACK_ROOT))
                 .action(DialogAction.staticAction(ClickEvent.showDialog(rootDialog())))
                 .build();

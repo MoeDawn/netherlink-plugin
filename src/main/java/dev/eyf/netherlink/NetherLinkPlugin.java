@@ -1,11 +1,20 @@
 package dev.eyf.netherlink;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.InvalidConfigurationException;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -59,7 +68,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
-        saveDefaultConfig();
+        saveDefaultConfig();   // 没有 config.yml 就写一份；有就升级到这一版（缺的补、没用的删）
         loadSettings();
 
         menuFlow = new MenuFlow(this);
@@ -133,84 +142,203 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         }
     }
 
+    /** config.yml 模板：每行要么是注释，要么是「键: 值」。默认值只写在这里；升级配置时按它重画（见 {@link #saveDefaultConfig()}）。 */
+    private static final String CONFIG_TEMPLATE = """
+            # NetherLink MC 端配置
+            # config-version 是配置格式版本：插件升级配置时自动改写，不用手改
+            config-version: 2
+            # AstrBot 的地址和端口（AstrBot 侧 ws_ports 里的一个端口）
+            host: "127.0.0.1"
+            port: 8765
+            # 可选：整条连接地址，填了就不看上面的 host 和 port。
+            # 面板服（如简幻欢）只放行 443 时用它，走 wss:// 经反向代理，例：
+            # url: "wss://astrbot.example.com/netherlink/8765/ws"
+            url: ""
+            # 必须与 AstrBot 侧的 auth_token 一致
+            token: "change-me"
+            # 本服的上报名：握手时报给 AstrBot，只用来区分服务器，每台服要不一样
+            # 上报名不是显示名。群里的名字、AstrBot 配置里要填的服务器名，
+            # 都是 AstrBot 侧 ws_ports 里端口前面的显示名
+            server-name: "mc"
+            # 游戏内唤醒词，逗号分隔
+            wake-prefixes: "ai,助手"
+            # ---- 本地菜单（不经 AstrBot）----
+            # 总开关
+            menu-enable: true
+            # 触发词，逗号分隔；整条消息等于其中之一才触发
+            menu-triggers: "\u83dc\u5355,menu,\u30e1\u30cb\u30e5\u30fc"
+            menu-title: "\u2726 \u83dc\u5355 \u2726"
+            menu-item-teleport-player: "\u4f20\u9001\u5230\u73a9\u5bb6"
+            menu-item-teleport-death: "\u4f20\u9001\u5230\u6b7b\u4ea1\u70b9"
+            menu-item-teleport-respawn: "\u4f20\u9001\u5230\u91cd\u751f\u70b9"
+            menu-item-show-item: "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1"
+            # 传送、展示、赠送共用的冷却（秒），0 = 无冷却
+            menu-teleport-cooldown: 3
+            # 玩家列表每页几人，0 = 不分页
+            menu-player-page-size: 8
+            # 「赠送手上的物品」的开关
+            menu-gift-enable: true
+            menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
+            # 「功能」页里「末影箱」那一项的名字
+            menu-item-ender-chest: "\u672b\u5f71\u7bb1"
+            # 不要末影箱那一项就改 false
+            menu-ender-chest-enable: true
+            # 三个音效：点按钮 / 成功 / 失败；填空 = 不响
+            # 可填声音 ID，或 Paper 那种大写名
+            menu-sound-click: "minecraft:ui.button.click"
+            menu-sound-success: "minecraft:entity.experience_orb.pickup"
+            menu-sound-fail: "minecraft:block.vault.reject_rewarded_player"
+            # 整活：领取免费铁砧，默认关；打开后「福利」页里多一项
+            menu-anvil-enable: false
+            menu-item-anvil: "\u9886\u53d6\u514d\u8d39\u94c1\u7827"
+            # 铁砧从头顶上方 20 格掉下来；下面是冷却秒数，0 = 无冷却
+            menu-anvil-cooldown: 120
+            # 「福利」页里的免费福利，默认关；冷却单位秒，0 = 无冷却
+            menu-food-enable: false
+            menu-food-cooldown: 120
+            menu-bow-enable: false
+            menu-bow-cooldown: 120
+            menu-arrow-enable: false
+            menu-arrow-cooldown: 120
+            menu-weapon-enable: false
+            menu-weapon-cooldown: 120
+            # ---- 组队（本地菜单，不经 AstrBot）----
+            menu-item-team: "\u7ec4\u961f"
+            team-enable: true
+            team-max-size: 20
+            team-max-teams: 20
+            team-pvp-default: true
+            team-name-color: true
+            team-default-name: "\u76f8\u4eb2\u76f8\u7231\u4e00\u5bb6\u4eba"
+            """;
+
+    /** 模板里「键: 值」的行（注释行以 # 开头，配不上）。 */
+    private static final Pattern CONFIG_KEY_LINE = Pattern.compile("^(\\s*)([a-z0-9-]+):\\s.*$");
+
+    /**
+     * 没有 config.yml 就写一份默认的；有就升级到这一版（2026-12-30，算法在 ConfigUpgrade）：缺的键补上、新版不认的键删掉、
+     * 开头记版号，老文件先备份成 config.yml.bak。已经是这一版就一个字不写；配置读不懂（不是合法 YAML）也不动，只报错。
+     * 启动时在主线程跑一次，和原来写默认配置是同一处；之后 {@link #getConfig()} 读到的就是升级后的文件。
+     */
     @Override
     public void saveDefaultConfig() {
         File file = new File(getDataFolder(), "config.yml");
-        if (!file.exists()) {
+        try {
             getDataFolder().mkdirs();
+            if (!file.exists()) {
+                Files.writeString(file.toPath(), CONFIG_TEMPLATE, StandardCharsets.UTF_8);   // 模板本身就是一整份配置
+                return;
+            }
+            YamlConfiguration yaml = new YamlConfiguration();
+            Map<String, Object> existing;
             try {
-                Files.writeString(file.toPath(), """
-                        # NetherLink MC 端配置
-                        # AstrBot 的地址和端口（AstrBot 侧 ws_ports 里的一个端口）
-                        host: "127.0.0.1"
-                        port: 8765
-                        # 可选：整条连接地址，填了就不看上面的 host 和 port。
-                        # 面板服（如简幻欢）只放行 443 时用它，走 wss:// 经反向代理，例：
-                        # url: "wss://astrbot.example.com/netherlink/8765/ws"
-                        url: ""
-                        # 必须与 AstrBot 侧的 auth_token 一致
-                        token: "change-me"
-                        # 本服的上报名：握手时报给 AstrBot，只用来区分服务器，每台服要不一样
-                        # 上报名不是显示名。群里的名字、AstrBot 配置里要填的服务器名，
-                        # 都是 AstrBot 侧 ws_ports 里端口前面的显示名
-                        server-name: "mc"
-                        # 游戏内唤醒词，逗号分隔
-                        wake-prefixes: "ai,助手"
-                        # ---- 本地菜单（不经 AstrBot）----
-                        # 总开关
-                        menu-enable: true
-                        # 触发词，逗号分隔；整条消息等于其中之一才触发
-                        menu-triggers: "\u83dc\u5355,menu,\u30e1\u30cb\u30e5\u30fc"
-                        menu-title: "\u2726 \u83dc\u5355 \u2726"
-                        menu-item-teleport-player: "\u4f20\u9001\u5230\u73a9\u5bb6"
-                        menu-item-teleport-death: "\u4f20\u9001\u5230\u6b7b\u4ea1\u70b9"
-                        menu-item-teleport-respawn: "\u4f20\u9001\u5230\u91cd\u751f\u70b9"
-                        menu-item-show-item: "\u5c55\u793a\u624b\u4e0a\u7684\u7269\u54c1"
-                        # 传送、展示、赠送共用的冷却（秒），0 = 无冷却
-                        menu-teleport-cooldown: 3
-                        # 玩家列表每页几人，0 = 不分页
-                        menu-player-page-size: 8
-                        # 「赠送手上的物品」的开关
-                        menu-gift-enable: true
-                        menu-item-gift: "\u8d60\u9001\u624b\u4e0a\u7684\u7269\u54c1"
-                        # 「功能与福利」里「末影箱」那一项的名字
-                        menu-item-ender-chest: "\u672b\u5f71\u7bb1"
-                        # 不要末影箱那一项就改 false
-                        menu-ender-chest-enable: true
-                        # 「功能与福利」入口和那一页的标题
-                        menu-item-welfare: "\u529f\u80fd\u4e0e\u798f\u5229"
-                        # 三个音效：点按钮 / 成功 / 失败；填空 = 不响
-                        # 可填声音 ID，或 Paper 那种大写名
-                        menu-sound-click: "minecraft:ui.button.click"
-                        menu-sound-success: "minecraft:entity.experience_orb.pickup"
-                        menu-sound-fail: "minecraft:block.vault.reject_rewarded_player"
-                        # 整活：领取免费铁砧，默认关；打开后「功能与福利」里多一项
-                        menu-anvil-enable: false
-                        menu-item-anvil: "\u9886\u53d6\u514d\u8d39\u94c1\u7827"
-                        # 铁砧从头顶上方 20 格掉下来；下面是冷却秒数，0 = 无冷却
-                        menu-anvil-cooldown: 120
-                        # 免费福利，默认关；冷却单位秒，0 = 无冷却
-                        menu-food-enable: false
-                        menu-food-cooldown: 120
-                        menu-bow-enable: false
-                        menu-bow-cooldown: 120
-                        menu-arrow-enable: false
-                        menu-arrow-cooldown: 120
-                        menu-weapon-enable: false
-                        menu-weapon-cooldown: 120
-                        # ---- 组队（本地菜单，不经 AstrBot）----
-                        menu-item-team: "\u7ec4\u961f"
-                        team-enable: true
-                        team-max-size: 20
-                        team-max-teams: 20
-                        team-pvp-default: true
-                        team-name-color: true
-                        team-default-name: "\u76f8\u4eb2\u76f8\u7231\u4e00\u5bb6\u4eba"
-                        """);
-            } catch (Exception e) {
-                getLogger().warning("写入默认配置失败: " + e.getMessage());
+                yaml.loadFromString(Files.readString(file.toPath(), StandardCharsets.UTF_8));
+                existing = new LinkedHashMap<>(yaml.getValues(false));
+            } catch (InvalidConfigurationException e) {
+                // 读不懂就不改（改不了看不懂的东西）；getConfig() 那边还会照 Bukkit 的说法再报一次
+                getLogger().severe("NetherLink: config.yml 读不懂，没有升级配置（请修正后重启）: " + e.getMessage());
+                return;
+            }
+            for (Map.Entry<String, Object> e : existing.entrySet()) {
+                // 顶层键都是单个值；写成表或列表的，读配置时本来就按默认值算，这里也当没有
+                if (!isScalar(e.getValue())) {
+                    e.setValue(null);
+                }
+            }
+            ConfigUpgrade.Result r = ConfigUpgrade.plan(templateDefaults(), existing);
+            if (r.from > ConfigUpgrade.VERSION) {
+                getLogger().warning("NetherLink: config.yml 是第 " + r.from + " 版，比插件（第 " + ConfigUpgrade.VERSION
+                        + " 版）新：没有改它，多出来的键留给新版用");
+                return;
+            }
+            if (!r.write) {
+                return;
+            }
+            String upgraded = renderConfig(r.merged);
+            if (!roundTrips(upgraded, r.merged)) {
+                getLogger().warning("NetherLink: 升级配置时重画的 config.yml 读回来与预期不一致，没有写入（请反馈给插件作者）");
+                return;
+            }
+            Files.copy(file.toPath(), file.toPath().resolveSibling("config.yml.bak"), StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(file.toPath(), upgraded, StandardCharsets.UTF_8);
+            getLogger().info("NetherLink: 配置已升级（" + r.describe() + "）。原文件备份在 config.yml.bak");
+        } catch (IOException e) {
+            getLogger().warning("升级配置失败（按原文件继续）: " + e.getMessage());
+        }
+    }
+
+    /** 模板里每个键的默认值（去掉版号那一行），给 {@link ConfigUpgrade#plan} 当「新版模板」。 */
+    private static Map<String, Object> templateDefaults() {
+        YamlConfiguration yaml = new YamlConfiguration();
+        try {
+            yaml.loadFromString(CONFIG_TEMPLATE);
+        } catch (InvalidConfigurationException e) {
+            // 模板是插件自带的：解析不了就是开发错误（守卫先抓），不该带着错模板去改用户的文件
+            throw new IllegalStateException("config.yml 模板不是合法 YAML", e);
+        }
+        Map<String, Object> defaults = new LinkedHashMap<>(yaml.getValues(false));
+        defaults.remove(ConfigUpgrade.VERSION_KEY);
+        return defaults;
+    }
+
+    /** 自检：重画出来的 config.yml 再读一遍，应与要写的内容一模一样；不一样就不写（宁可留着老文件）。 */
+    private static boolean roundTrips(String text, Map<String, Object> merged) {
+        YamlConfiguration yaml = new YamlConfiguration();
+        try {
+            yaml.loadFromString(text);
+        } catch (InvalidConfigurationException e) {
+            return false;
+        }
+        return yaml.getValues(false).equals(merged);
+    }
+
+    /** 按模板重画 config.yml：注释照抄，「键: 值」的行换成合并后的值。 */
+    private static String renderConfig(Map<String, Object> merged) {
+        StringBuilder out = new StringBuilder();
+        String[] lines = CONFIG_TEMPLATE.split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.isEmpty() && i == lines.length - 1) {
+                break;   // 末尾换行切出来的空段
+            }
+            Matcher m = CONFIG_KEY_LINE.matcher(line);
+            if (m.matches() && merged.containsKey(m.group(2))) {
+                out.append(m.group(1)).append(m.group(2)).append(": ").append(yamlScalar(merged.get(m.group(2)))).append('\n');
+            } else {
+                out.append(line).append('\n');
             }
         }
+        return out.toString();
+    }
+
+    /** config.yml 里的值只有三种写法：带引号的字符串、数字、true / false。字符串一律双引号，引号、反斜杠、换行在里面转义，中文照写。 */
+    private static String yamlScalar(Object value) {
+        if (value instanceof Boolean || value instanceof Number) {
+            return value.toString();
+        }
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : value.toString().toCharArray()) {
+            switch (c) {
+                case '"' -> b.append("\\\"");
+                case '\\' -> b.append("\\\\");
+                case '\n' -> b.append("\\n");
+                case '\r' -> b.append("\\r");
+                case '\t' -> b.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        b.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        b.append(c);
+                    }
+                }
+            }
+        }
+        return b.append('"').toString();
+    }
+
+    /** 顶层配置值的三种类型：字符串、数字、布尔。 */
+    private static boolean isScalar(Object value) {
+        return value instanceof String || value instanceof Number || value instanceof Boolean;
     }
 
     public String serverName() {

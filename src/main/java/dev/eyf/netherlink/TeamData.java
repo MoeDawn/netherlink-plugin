@@ -841,7 +841,6 @@ public final class TeamData {
         public static final String DEFAULT_LABEL = "组队";
         public static final String CREATE = "创建队伍";
         public static final String JOIN = "加入队伍";
-        public static final String CANCEL = "取消";
         public static final String CONFIRM = "确定";
         public static final String INVITE = "邀请玩家";
         public static final String KICK = "踢出成员";
@@ -856,7 +855,6 @@ public final class TeamData {
         public static final String DECLINE = "拒绝";
         public static final String PREV = "上一页";
         public static final String NEXT = "下一页";
-        public static final String CANCELLED = "已取消。";
         public static final String DIALOG_NAME_LABEL = "队伍名字";
         public static final String DIALOG_NAME_KEY = "name";
 

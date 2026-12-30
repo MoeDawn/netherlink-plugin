@@ -406,7 +406,7 @@ final class TeamFlow {
         after(player, data.leave(player.getUniqueId()));
     }
 
-    /** 解散队伍：先弹确认。 */
+    /** 解散队伍：先弹确认；「返回」回队伍面板（ESC 同）。 */
     private void askDisband(Player player) {
         TeamData.Team t = data.teamOf(player.getUniqueId());
         if (t == null) {
@@ -417,7 +417,7 @@ final class TeamFlow {
                 Component.text(TeamData.Text.H_YES), p -> after(p, data.disband(p.getUniqueId()), null));
         player.showDialog(dialogs.dialogConfirm(Component.text(TeamData.Text.DISBAND, NamedTextColor.RED),
                 List.of(DialogBody.plainMessage(gray(TeamData.Text.confirmDisband(t.name)))), yes,
-                cancelTo(this::showPanel)));
+                dialogs.dialogBack(TeamData.Text.H_CANCEL, this::showPanel)));
     }
 
     /** 成员管理（队长和管理员）：其他成员每人一个按钮，点开进那一页「成员操作」。 */
@@ -483,7 +483,7 @@ final class TeamFlow {
                 dialogs.dialogBack(TeamData.Text.H_BACK_MEMBERS, this::showMembers)));
     }
 
-    /** 移出成员 / 转让队长：先弹确认（confirmation）；「取消」回成员管理并说一句「已取消。」。 */
+    /** 移出成员 / 转让队长：先弹确认；「返回」回成员管理（ESC 同）。 */
     private void askKickOrTransfer(Player player, TeamData.Picker kind, UUID target) {
         TeamData.Team t = data.teamOf(player.getUniqueId());
         if (t == null) {
@@ -499,16 +499,7 @@ final class TeamFlow {
         player.showDialog(dialogs.dialogConfirm(
                 Component.text(TeamData.Text.pickerTitle(kind), kick ? NamedTextColor.RED : NamedTextColor.YELLOW),
                 List.of(DialogBody.plainMessage(gray(kick ? TeamData.Text.confirmKick(name) : TeamData.Text.confirmTransfer(name)))),
-                yes, cancelTo(this::showMembers)));
-    }
-
-    /** 确认页的「取消」：什么都不变，说一句，回上一页。 */
-    private ActionButton cancelTo(Consumer<Player> back) {
-        return dialogs.dialogButton(TeamData.Text.CANCEL, NamedTextColor.GRAY, Component.text(TeamData.Text.H_CANCEL),
-                p -> {
-                    p.sendMessage(gray(TeamData.Text.CANCELLED));
-                    back.accept(p);
-                });
+                yes, dialogs.dialogBack(TeamData.Text.H_CANCEL, this::showMembers)));
     }
 
     /**
@@ -613,7 +604,8 @@ final class TeamFlow {
     }
 
     /**
-     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 取消。点哪个颜色就用输入框里的名字建队。
+     * 「创建队伍」对话框：一个输入框（预填默认名字）+ 十六个颜色按钮（4×4）+ 退出，底部「返回」回队伍列表。
+     * 点哪个颜色就用输入框里的名字建队。
      * 回调不保证在主线程 ⇒ 切 global region；玩家按 UUID 重查。
      */
     private void showCreateDialog(Player player) {
@@ -622,10 +614,11 @@ final class TeamFlow {
         for (TeamData.TeamColor color : TeamData.TeamColor.values()) {
             actions.add(colorButton(color, (raw) -> onCreate(id, color.key, raw)));
         }
-        player.showDialog(dialog(TeamData.Text.CREATE, TeamData.Text.D_CREATE_BODY, cfg.defaultName, actions));
+        player.showDialog(dialog(TeamData.Text.CREATE, TeamData.Text.D_CREATE_BODY, cfg.defaultName, actions,
+                dialogs.dialogBack(TeamData.Text.H_BACK_LIST, p -> showTeamList(p, 1))));
     }
 
-    /** 「改队伍名字」对话框：输入框预填现在的名字，[ 确定 ] 生效。 */
+    /** 「改队伍名字」对话框：输入框预填现在的名字，[ 确定 ] 生效；底部「返回」回队伍设置。 */
     private void showRenameDialog(Player player) {
         TeamData.Team t = data.teamOf(player.getUniqueId());
         if (t == null) {
@@ -638,12 +631,13 @@ final class TeamFlow {
                 .action(DialogAction.customClick((response, audience) -> {
                     String raw = response.getText(TeamData.Text.DIALOG_NAME_KEY);
                     Bukkit.getGlobalRegionScheduler().execute(plugin, () -> onRename(id, raw));
-                }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofMinutes(2)).build()))
+                }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofHours(1)).build()))
                 .build());
-        player.showDialog(dialog(TeamData.Text.RENAME, TeamData.Text.D_RENAME_BODY, t.name, actions));
+        player.showDialog(dialog(TeamData.Text.RENAME, TeamData.Text.D_RENAME_BODY, t.name, actions,
+                dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, this::showSettings)));
     }
 
-    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 取消，没有输入框。 */
+    /** 「改队伍颜色」对话框：十六个颜色按钮（4×4）+ 退出，没有输入框；底部「返回」回队伍设置。 */
     private void showRecolorDialog(Player player) {
         TeamData.Team t = data.teamOf(player.getUniqueId());
         if (t == null) {
@@ -661,7 +655,8 @@ final class TeamFlow {
                         .body(List.of(DialogBody.plainMessage(
                                 Component.text(TeamData.Text.D_RECOLOR_BODY, NamedTextColor.GRAY))))
                         .build())
-                .type(DialogType.multiAction(actions, cancelButton(), TeamData.DIALOG_COLUMNS)));
+                .type(DialogType.multiAction(MenuFlow.withExit(actions),
+                        dialogs.dialogBack(TeamData.Text.H_BACK_PANEL, this::showSettings), TeamData.DIALOG_COLUMNS)));
         player.showDialog(d);
     }
 
@@ -672,12 +667,12 @@ final class TeamFlow {
                 .action(DialogAction.customClick((response, audience) -> {
                     String raw = response.getText(TeamData.Text.DIALOG_NAME_KEY);
                     Bukkit.getGlobalRegionScheduler().execute(plugin, () -> onPicked.accept(raw));
-                }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofMinutes(2)).build()))
+                }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofHours(1)).build()))
                 .build();
     }
 
-    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 取消。 */
-    private Dialog dialog(String title, String body, String initial, List<ActionButton> actions) {
+    /** 带输入框的对话框（创建 / 改名字共用）：标题 + 一句说明 + 输入框 + 按钮四列 + 退出，底部「返回」回上一页。 */
+    private Dialog dialog(String title, String body, String initial, List<ActionButton> actions, ActionButton back) {
         return Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(title, NamedTextColor.GOLD))
                         .canCloseWithEscape(true)
@@ -688,12 +683,7 @@ final class TeamFlow {
                                 .initial(initial)
                                 .build()))
                         .build())
-                .type(DialogType.multiAction(actions, cancelButton(), TeamData.DIALOG_COLUMNS)));
-    }
-
-    /** 底部那个「取消」：不带动作，点了只关对话框。 */
-    private static ActionButton cancelButton() {
-        return ActionButton.builder(Component.text(TeamData.Text.CANCEL)).build();
+                .type(DialogType.multiAction(MenuFlow.withExit(actions), back, TeamData.DIALOG_COLUMNS)));
     }
 
     private void onCreate(UUID id, String colorKey, String raw) {
