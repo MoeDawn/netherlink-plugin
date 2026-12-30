@@ -305,7 +305,7 @@ final class TeamFlow {
                 .build());
         player.sendMessage(Component.text()
                 .append(Component.text(" "))
-                .append(button(TeamData.Text.BACK, NamedTextColor.GRAY,
+                .append(button(TeamData.Text.BACK, NamedTextColor.RED,
                         Component.text(TeamData.Text.H_BACK_LIST), p -> sendTeamList(p, 1)))
                 .build());
     }
@@ -395,7 +395,7 @@ final class TeamFlow {
         }
         player.sendMessage(Component.text()
                 .append(Component.text(" "))
-                .append(button(TeamData.Text.BACK, NamedTextColor.GRAY,
+                .append(button(TeamData.Text.BACK, NamedTextColor.RED,
                         Component.text(TeamData.Text.H_BACK_MAIN), mainMenu))
                 .build());
     }
@@ -452,7 +452,7 @@ final class TeamFlow {
         }
         player.sendMessage(Component.text()
                 .append(Component.text(" "))
-                .append(button(TeamData.Text.BACK, NamedTextColor.GRAY,
+                .append(button(TeamData.Text.BACK, NamedTextColor.RED,
                         Component.text(TeamData.Text.H_BACK_PANEL), this::sendPanel))
                 .build());
     }
@@ -955,7 +955,7 @@ final class TeamFlow {
             nav.append(button(TeamData.Text.NEXT, NamedTextColor.AQUA, Component.text(TeamData.Text.H_NEXT), next))
                     .append(Component.text(" "));
         }
-        nav.append(button(TeamData.Text.BACK, NamedTextColor.GRAY, Component.text(backHover), back));
+        nav.append(button(TeamData.Text.BACK, NamedTextColor.RED, Component.text(backHover), back));
         player.sendMessage(nav.build());
     }
 

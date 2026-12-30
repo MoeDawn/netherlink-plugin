@@ -24,7 +24,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | 组队 | 主菜单里的「组队」（已经有队伍时叫「我的队伍」，点进去就是队伍面板）：没有队伍时直接看到全服的队伍列表，每支后面标「允许加入 / 无法加入」，点队名看成员和职位，能加的点「加入队伍」，最下面「创建队伍」（起名字、选颜色）；邀请（**所有队员都能邀请**）、转让队长、任命管理员、开关队内 PVP 与加入、移出成员、解散；同队的人名字变成队伍颜色。全在 MC 端完成，不经 AstrBot、不花好感，详见下面「组队」一节 |
 | 末影箱 | 「功能与福利」里的「末影箱」：点一下打开原版的末影箱界面，里面就是你自己放进去的东西。不设冷却、不花好感、不看权限；不想要就把 `menu-ender-chest-enable` 关掉 |
 | 功能与福利 | 主菜单第二行的入口：末影箱、展示手上的物品、赠送手上的物品都在这一页，开了的免费福利跟在后面，每行三个按钮 |
-| 免费福利 | 「免费食物」「免费弓」「免费箭矢」三项，整活，**默认关**（`menu-food-enable` / `menu-bow-enable` / `menu-arrow-enable`）。打开后「功能与福利」里各多一个按钮，点一下领一份，注意查收；冷却各 120 秒（`menu-food-cooldown` 等，0 = 无冷却），领到了才开始计时，退服重进不重置；背包满了掉在脚边 |
+| 免费福利 | 「免费食物」「免费弓」「免费箭矢」「免费武器」四项，整活，**默认关**（`menu-food-enable` / `menu-bow-enable` / `menu-arrow-enable` / `menu-weapon-enable`）。打开后「功能与福利」里各多一个按钮，点一下领一份（「免费食物」一次发两样），注意查收；冷却各 120 秒（`menu-food-cooldown` 等，0 = 无冷却），领到了才开始计时，退服重进不重置；背包满了掉在脚边 |
 | 领取免费铁砧 | 整活项，**默认关**（`menu-anvil-enable`）。打开后「功能与福利」里多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧，注意查收。头顶那 20 格里有方块挡着、或者落点高出世界顶，就提示「投递服务不可达，请移动至开阔地带尝试」；冷却单独算（`menu-anvil-cooldown`，默认 120 秒），领到了才开始计时，退服重进不重置 |
 | 整包清单 / 即时执行 | AI 收玩家东西之前，AstrBot 先要一份背包清单（`inventory`，只读），由它那边认物品、挑槽位；送礼收下时发 `action_run` 立即执行，复核口径与玩家点确认完全相同 |
 
@@ -52,7 +52,7 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 ## 安装
 
 1. **下载 Release**
-   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.11.jar`
+   从 [Releases](https://github.com/MoeDawn/netherlink-plugin/releases) 下载 `netherlink-plugin-0.1.12.jar`
 
 2. **放入服务端**
    把 jar 放进服务器的 `plugins/` 目录，重启服务器
@@ -98,8 +98,8 @@ Minecraft 服务端插件（Paper / Purpur / Folia），与 [AstrBot 侧的 Neth
 | `menu-item-anvil` | 「功能与福利」页「领取免费铁砧」按钮的名字 |
 | `menu-anvil-enable` | 「领取免费铁砧」开关（**默认关**）。打开后「功能与福利」里多一项：点一下从头顶上方 20 格掉一个铁砧下来，落到地上就是真的铁砧；头顶那 20 格里有方块挡着、或者落点高出世界顶，就提示「投递服务不可达，请移动至开阔地带尝试」。点的同时有 1.5 秒缓慢 IV（不显示粒子和图标） |
 | `menu-anvil-cooldown` | 领铁砧的冷却（秒，默认 120），与菜单动作冷却分开算；领到了才开始计时，退服重进不清零。0 = 无冷却 |
-| `menu-food-enable` / `menu-bow-enable` / `menu-arrow-enable` | 「免费食物」「免费弓」「免费箭矢」的开关（**默认关**）。打开后「功能与福利」里各多一个按钮，点了领一份，注意查收 |
-| `menu-food-cooldown` / `menu-bow-cooldown` / `menu-arrow-cooldown` | 三项福利各自的冷却（秒，默认 120），与菜单动作冷却分开算；领到了才开始计时，退服重进不清零。0 = 无冷却 |
+| `menu-food-enable` / `menu-bow-enable` / `menu-arrow-enable` / `menu-weapon-enable` | 「免费食物」「免费弓」「免费箭矢」「免费武器」的开关（**默认关**）。打开后「功能与福利」里各多一个按钮，点了领一份，注意查收 |
+| `menu-food-cooldown` / `menu-bow-cooldown` / `menu-arrow-cooldown` / `menu-weapon-cooldown` | 四项福利各自的冷却（秒，默认 120），与菜单动作冷却分开算；领到了才开始计时，退服重进不清零。0 = 无冷却 |
 | `menu-item-team` | 主菜单「组队」按钮的名字（已经有队伍时那颗按钮显示「我的队伍」，不在这里改） |
 | `team-enable` | 组队总开关（默认开）。关掉后主菜单没有「组队」按钮，已有的队伍数据原样保留 |
 | `team-max-size` | 每队人数上限（默认 20）。0 或负数 = 不限 |
@@ -224,6 +224,9 @@ location ^~ /netherlink/8765/ {
 | 加减附魔（2026-12-27） | ✅ 已实现（要配 AstrBot 侧的 NetherLink v2） |
 | 菜单音效 / 末影箱（2026-12-28） | ✅ 已实现 |
 | 领取免费铁砧（2026-12-28） | ✅ 已实现 |
+| 主菜单四行 / 传送到重生点 / 功能与福利 / 免费福利（2026-12-29） | ✅ 已实现 |
+| 组队一页列出 / 「我的队伍」（2026-12-29） | ✅ 已实现 |
+| 免费武器 / 铁砧按钮绿色 / 「返回」红色（2026-12-30） | ✅ 已实现 |
 | **Folia 核心** | ✅ **已实机验证**（Folia 26.2） |
 | Purpur | ✅ 可运行（Paper 分支，API 与事件一致） |
 
@@ -238,7 +241,7 @@ cd netherlink-plugin
 ./build.cmd          # Windows
 ```
 
-产物：`build/libs/netherlink-plugin-0.1.11.jar`
+产物：`build/libs/netherlink-plugin-0.1.12.jar`
 
 ---
 

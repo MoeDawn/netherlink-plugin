@@ -194,6 +194,8 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
                         menu-bow-cooldown: 120
                         menu-arrow-enable: false
                         menu-arrow-cooldown: 120
+                        menu-weapon-enable: false
+                        menu-weapon-cooldown: 120
                         # ---- 组队（本地菜单，不经 AstrBot）----
                         menu-item-team: "\u7ec4\u961f"
                         team-enable: true
