@@ -1,6 +1,8 @@
 name: netherlink
 version: "${version}"
 main: dev.eyf.netherlink.NetherLinkPlugin
+# 启动前要注册 G 键菜单的根对话框（对话框注册表和标签只能在 bootstrapper 里动，见 NetherLinkBootstrap）
+bootstrapper: dev.eyf.netherlink.NetherLinkBootstrap
 api-version: "26.3"
 # 声明支持 Folia。⚠️ 光声明不够——代码必须用 Folia 的那套调度器
 # （Global/Region/Async/Entity），见开发文档「Supporting Paper and Folia」。

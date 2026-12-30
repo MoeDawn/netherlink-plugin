@@ -841,11 +841,9 @@ public final class TeamData {
         public static final String DEFAULT_LABEL = "组队";
         public static final String CREATE = "创建队伍";
         public static final String JOIN = "加入队伍";
-        public static final String BACK = "返回";
         public static final String CANCEL = "取消";
         public static final String CONFIRM = "确定";
         public static final String INVITE = "邀请玩家";
-        public static final String INVITE_BUTTON = "邀请";
         public static final String KICK = "踢出成员";
         public static final String TRANSFER = "转让队长";
         public static final String PROMOTE = "任命管理员";
@@ -868,9 +866,13 @@ public final class TeamData {
         public static final String MY_TEAM = "我的队伍";
         public static final String H_MY_TEAM_BUTTON = "看看自己队伍的成员、邀请队友、改设置";
         public static final String H_JOIN = "选一支队伍加入";
-        public static final String H_BACK_MAIN = "回到主菜单";
         public static final String H_BACK_LIST = "回到队伍列表";
         public static final String H_BACK_PANEL = "回到队伍面板";
+        public static final String H_BACK_MEMBERS = "回到成员管理";
+        public static final String SETTINGS = "队伍设置";
+        public static final String H_SETTINGS = "队内 PVP、能不能加入、队伍名字和颜色";
+        public static final String MEMBERS = "成员管理";
+        public static final String H_MEMBERS = "任命管理员、转让队长、移出成员";
         public static final String H_CANCEL = "什么都不会变";
         public static final String H_YES = "点一下确认";
         public static final String H_PREV = "看上一页";

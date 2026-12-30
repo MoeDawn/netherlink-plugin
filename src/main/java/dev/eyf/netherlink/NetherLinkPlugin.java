@@ -72,6 +72,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         teamFlow.setLabel(menuFlow.config().itemTeam);
         teamFlow.setMainMenu(menuFlow::openMainMenu);
         teamFlow.setSounds(menuFlow::playClick, menuFlow::playSuccess, menuFlow::playFail);
+        teamFlow.setDialogHost(menuFlow);   // 队伍页面是弹窗，画法与按钮回调用 MenuFlow 那一套
         if (teamFlow.enabled()) {
             menuFlow.setTeamOpener(teamFlow::openTeamMenu);   // 功能关着就不显示「组队」按钮
             menuFlow.setTeamProbe(teamFlow::hasTeam);         // 有队伍的人，主菜单那颗按钮叫「我的队伍」
@@ -99,6 +100,7 @@ public final class NetherLinkPlugin extends JavaPlugin implements Listener {
         }
 
         Bukkit.getPluginManager().registerEvents(this, this);
+        Bukkit.getPluginManager().registerEvents(new DialogMenu(this, menuFlow), this);   // G 键根菜单的点击
         // 过期清理：确认卡点不点都不能让 steps + ItemStack 克隆永久驻留。
         Bukkit.getAsyncScheduler().runAtFixedRate(this, t -> pruneExpiredPending(),
                 60, 60, java.util.concurrent.TimeUnit.SECONDS);

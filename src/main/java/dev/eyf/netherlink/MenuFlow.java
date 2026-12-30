@@ -17,6 +17,14 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.data.dialog.ActionButton;
+import io.papermc.paper.registry.data.dialog.DialogBase;
+import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import io.papermc.paper.registry.data.dialog.action.DialogAction;
+import io.papermc.paper.registry.data.dialog.type.DialogType;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -129,6 +137,8 @@ final class MenuFlow {
     private static final long DEFAULT_WELFARE_COOLDOWN = 120L;
     /** 「功能与福利」页每行最多几个按钮（再多一行放不下）。 */
     private static final int WELFARE_PER_ROW = 3;
+    /** 弹窗页（根菜单与各子页）的按钮排几列。 */
+    static final int DIALOG_COLUMNS = 2;
     /** 铁砧从头顶上方第几格掉下来；也是要检查「上面没有挡」的那一段高度（含落点那一格）。 */
     private static final int ANVIL_HEIGHT = 20;
     /**
@@ -932,11 +942,14 @@ final class MenuFlow {
         return true;
     }
 
-    /** 一组物品在聊天里的写法：`⌜名字⌝ ×数量`。名字：改过名用它自己的，没改过用物品 ID 的短名。 */
+    /** 一组物品在聊天里的写法：`⌜名字⌝ ×数量`。名字：改过名（custom_name）用它自己的；设了原版的「物品名称」（item_name）用它；都没有用物品 ID 的短名。 */
     private static String itemText(ItemStack stack) {
-        String name = stack.hasData(DataComponentTypes.CUSTOM_NAME)
-                ? PLAIN.serialize(stack.getData(DataComponentTypes.CUSTOM_NAME))
-                : "";
+        String name = "";
+        if (stack.hasData(DataComponentTypes.CUSTOM_NAME)) {
+            name = PLAIN.serialize(stack.getData(DataComponentTypes.CUSTOM_NAME));
+        } else if (stack.hasData(DataComponentTypes.ITEM_NAME)) {
+            name = PLAIN.serialize(stack.getData(DataComponentTypes.ITEM_NAME));
+        }
         if (name.isEmpty()) {
             name = stack.getType().getKey().getKey();
         }
@@ -1090,26 +1103,11 @@ final class MenuFlow {
                 });
     }
 
-    /** 传送到某玩家（按名字重查；查不到 = 已下线，顺手重开当前页）。 */
+    /** 向某玩家发传送请求（2026-12-30 起要对方同意，不再点了就传）。对方不在线时顺手重开当前页。 */
     private void teleportToPlayerByName(Player player, String targetName, int page) {
-        Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null || !target.isOnline()) {
-            sendFail(player, Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+        if (!requestTeleport(player, targetName, ListMode.TPA)) {
             sendPlayerMenu(player, page, false);   // 名单变了，顺手重开一页
-            return;
         }
-        if (target.getUniqueId().equals(player.getUniqueId())) {
-            return;
-        }
-        if (!cooldownOk(player)) {
-            sendFail(player, Component.text("传送太频繁，请稍候。", NamedTextColor.RED));
-            return;
-        }
-        teleportAndAnnounce(player, target.getLocation(), Component.text()
-                .append(Component.text(player.getName(), NamedTextColor.AQUA))
-                .append(Component.text(" 已传送到 ", NamedTextColor.YELLOW))
-                .append(Component.text(target.getName(), NamedTextColor.AQUA))
-                .build());
     }
 
     /**
@@ -1144,9 +1142,396 @@ final class MenuFlow {
                 .build());
     }
 
-    /** 玩家退出时清冷却记录。 */
+    // ------------------------------------------------------------------
+    // G 键菜单（2026-12-30，第二十三轮）：根菜单是静态注册的（见 DialogMenu），这里按玩家现开各页
+    // ------------------------------------------------------------------
+
+    /** 传送请求的有效期：和组队邀请（TeamData.INVITE_TTL_MS）同一个数。只记在内存里，重启清空。 */
+    private static final long TP_REQUEST_TTL_MS = 60_000L;
+
+    // 弹窗菜单的文案（三端逐字相同，另两端是同名常量）
+    static final String D_TELEPORT = "传送";
+    static final String D_TOOLS = "功能";
+    static final String D_WELFARE = "福利";
+    static final String D_KARMA = "我的好感";
+    static final String D_TPAHERE = "将其他玩家传送过来";
+    static final String D_BACK = "返回";
+    static final String H_D_BACK_ROOT = "回到根菜单";
+    static final String H_D_BACK = "回到上一页";
+    static final String H_D_TP_PLAYER = "选一个在线玩家，向 TA 发送请求，TA 同意后你传送过去 · 60 秒内有效";
+    static final String H_D_TPAHERE = "选一个在线玩家，向 TA 发送请求，TA 同意后传送过来 · 60 秒内有效";
+    static final String H_D_DEATH = "回到上次死亡的地方";
+    static final String H_D_RESPAWN = "回到自己的重生点";
+    static final String H_D_GIFT_YES = "东西立刻给对方，自己手上就没了";
+    static final String D_NO_WELFARE = "当前没有可以领取的福利。";
+    static final String MENU_CLOSED = "菜单已关闭。";
+    static final String TP_TPA_SENT = "发送传送请求，对方同意后你会传送过去。";
+    static final String TP_TPAHERE_SENT = "发送请求，对方同意后会传送过来。";
+    static final String TP_TPA_ASK = " 想传送到你身边";
+    static final String TP_TPAHERE_ASK = " 想把你传送过去";
+    static final String TP_TPA_YES = " 会传送到你身边";
+    static final String TP_TPAHERE_YES = "你会传送到 ";
+    static final String TP_TPAHERE_YES_TAIL = " 身边";
+    static final String TP_NO = "不会传送";
+    static final String TP_YES = "同意";
+    static final String TP_DECLINE = "拒绝";
+    static final String TP_EXPIRED = "这个请求已经过期。";
+    static final String TP_DECLINED = "已拒绝。";
+    static final String TP_DECLINE_NOTICE = " 拒绝了你的传送请求。";
+    static final String TP_ACCEPTED = "已同意。";
+    static final String TP_ACCEPT_NOTICE = " 同意了你的请求。";
+    static final String TP_PICK_GIFT = "把手上的东西送给 ";
+    static final String TP_PICK_HERE = "请 ";
+    static final String TP_PICK_HERE_TAIL = " 传送过来";
+    static final String TP_PICK_TPA = "向 ";
+    static final String TP_PICK_TPA_TAIL = " 发送请求";
+
+    /** 玩家列表页是干什么用的：传送到对方身边 / 请对方过来 / 赠送手上的物品。前两种要对方同意。 */
+    enum ListMode { TPA, TPAHERE, GIFT }
+
+    /** 一条传送请求：谁（UUID + 发请求时的名字）、哪一种、什么时候发的。 */
+    private record TpRequest(UUID from, String fromName, ListMode mode, long at) { }
+
+    /** 请求者 UUID →（目标 UUID → 请求）。只在 global region 线程访问。 */
+    private final Map<UUID, Map<UUID, TpRequest>> tpRequests = new HashMap<>();
+
+    /** 根菜单点了哪个入口（DialogMenu 转来，已在 global region 线程）：按玩家现开那一页。菜单关着就只说一句。 */
+    void openDialogPage(Player player, String page) {
+        if (!cfg.enable) {
+            player.sendMessage(Component.text(MENU_CLOSED, NamedTextColor.GRAY));
+            return;
+        }
+        playClick(player);
+        switch (page) {
+            case "teleport" -> showTeleportPage(player);
+            case "team" -> {
+                if (teamOpener != null) {
+                    teamOpener.accept(player);   // 「组队」只是入口，点进去的全在 TeamFlow
+                }
+            }
+            case "tools" -> showToolsPage(player);
+            case "welfare" -> showWelfarePage(player);
+            case "karma" -> showKarmaPage(player);
+            default -> {
+            }
+        }
+    }
+
+    /** 「传送」页：传送到玩家 / 把别人拉过来 / 死亡点 / 重生点。 */
+    private void showTeleportPage(Player player) {
+        List<ActionButton> actions = new ArrayList<>();
+        actions.add(dialogButton(cfg.itemTeleportPlayer, NamedTextColor.AQUA, Component.text(H_D_TP_PLAYER),
+                p -> showDialogPlayerList(p, 1, ListMode.TPA)));
+        actions.add(dialogButton(D_TPAHERE, NamedTextColor.AQUA, Component.text(H_D_TPAHERE),
+                p -> showDialogPlayerList(p, 1, ListMode.TPAHERE)));
+        actions.add(dialogButton(cfg.itemTeleportDeath, NamedTextColor.LIGHT_PURPLE, Component.text(H_D_DEATH),
+                this::teleportToDeath));
+        actions.add(dialogButton(cfg.itemTeleportRespawn, NamedTextColor.GREEN, Component.text(H_D_RESPAWN),
+                this::teleportToRespawn));
+        player.showDialog(dialogPage(Component.text(D_TELEPORT, NamedTextColor.AQUA), List.of(), actions, dialogBackRoot()));
+    }
+
+    /**
+     * 弹窗的玩家列表（传送 / 拉人 / 赠送共用一页，用途由 mode 决定）：正文一行人数与页码，
+     * 玩家按钮两列（名字 + 好感后缀），翻页按钮排在最后，底部「返回」回上一页。
+     */
+    private void showDialogPlayerList(Player player, int page, ListMode mode) {
+        try {
+            List<Player> targets = menuTargets(player);
+            int total = targets.size();
+            int size = pageSize();
+            int pages = pageCount(total, size);
+            int current = Math.min(Math.max(1, page), pages);
+            List<Component> body = new ArrayList<>();
+            List<ActionButton> actions = new ArrayList<>();
+            if (total == 0) {
+                body.add(Component.text("  当前没有其他在线玩家。", NamedTextColor.GRAY));
+            } else {
+                StringBuilder info = new StringBuilder("  ");
+                if (size != Integer.MAX_VALUE) {
+                    info.append("第 ").append(current).append('/').append(pages).append(" 页 · ");
+                }
+                info.append("共 ").append(total).append(" 人在线");
+                if (mode == ListMode.GIFT) {
+                    ItemStack held = player.getInventory().getItemInMainHand();
+                    info.append(held == null || held.getType().isAir()
+                            ? " · 你手上没有东西" : " · 将送出 " + itemText(held));
+                }
+                body.add(Component.text(info.toString(), NamedTextColor.GRAY));
+                int from = (current - 1) * size;
+                int to = (int) Math.min((long) total, (long) from + size);
+                for (Player target : targets.subList(from, to)) {
+                    // 把目标名字捕获进闭包，不编码序号；执行时按名字重新查（与聊天版同一套）
+                    final String name = target.getName();
+                    actions.add(dialogButton(Component.text(name, NamedTextColor.GREEN).append(karmaSuffix(target)),
+                            Component.text(pickTooltip(mode, name)), p -> {
+                                if (mode == ListMode.GIFT) {
+                                    askGiftDialog(p, name, current);
+                                } else {
+                                    requestTeleport(p, name, mode);
+                                }
+                            }));
+                }
+                if (current > 1) {
+                    actions.add(dialogButton("上一页", NamedTextColor.AQUA, Component.text("看上一页"),
+                            p -> showDialogPlayerList(p, current - 1, mode)));
+                }
+                if (current < pages) {
+                    actions.add(dialogButton("下一页", NamedTextColor.AQUA, Component.text("看下一页"),
+                            p -> showDialogPlayerList(p, current + 1, mode)));
+                }
+            }
+            ActionButton back = mode == ListMode.GIFT
+                    ? dialogBack(this::showToolsPage) : dialogBack(this::showTeleportPage);
+            player.showDialog(dialogPage(Component.text(listTitle(mode), NamedTextColor.AQUA), body, actions, back));
+        } catch (Exception e) {
+            plugin.getLogger().warning("NetherLink: 发送弹窗玩家列表失败（" + player.getName() + "）: " + e);
+        }
+    }
+
+    /** 玩家列表页的标题：按用途用配置里那个按钮名（「将其他玩家传送过来」没有配置键，文字固定）。 */
+    private String listTitle(ListMode mode) {
+        return switch (mode) {
+            case GIFT -> cfg.itemGift;
+            case TPAHERE -> D_TPAHERE;
+            default -> cfg.itemTeleportPlayer;
+        };
+    }
+
+    /** 玩家按钮的悬停：点下去会发生什么。 */
+    private static String pickTooltip(ListMode mode, String name) {
+        return switch (mode) {
+            case GIFT -> TP_PICK_GIFT + name;
+            case TPAHERE -> TP_PICK_HERE + name + TP_PICK_HERE_TAIL;
+            default -> TP_PICK_TPA + name + TP_PICK_TPA_TAIL;
+        };
+    }
+
+    /** 弹窗的赠送确认（confirmation）：正文写明把什么送给谁、中间画着那组东西；「取消」回玩家列表。 */
+    private void askGiftDialog(Player player, String targetName, int page) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            sendFail(player, Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+            showDialogPlayerList(player, page, ListMode.GIFT);   // 名单变了，顺手重开一页
+            return;
+        }
+        ItemStack held = player.getInventory().getItemInMainHand();
+        if (held == null || held.getType().isAir()) {
+            sendFail(player, Component.text("你手上没有东西。", NamedTextColor.GRAY));
+            return;
+        }
+        final ItemStack captured = held.clone();   // 点「确认赠送」时手上的必须还是它（giveHeldTo 里核）
+        ItemStack shown = captured.clone();
+        shown.setAmount(Math.max(1, Math.min(captured.getAmount(), 99)));
+        ActionButton yes = dialogButton("确认赠送", NamedTextColor.YELLOW, Component.text(H_D_GIFT_YES),
+                p -> giveHeldTo(p, targetName, captured));
+        ActionButton no = dialogButton("取消", NamedTextColor.GRAY, Component.text("东西不会动"), p -> {
+            p.sendMessage(Component.text("已取消，东西没有动。", NamedTextColor.GRAY));
+            showDialogPlayerList(p, page, ListMode.GIFT);
+        });
+        player.showDialog(dialogConfirm(Component.text(cfg.itemGift, NamedTextColor.AQUA), List.of(
+                DialogBody.plainMessage(Component.text(
+                        "把 " + itemText(captured) + " 送给 " + targetName + "？", NamedTextColor.GRAY)),
+                DialogBody.item(shown).showDecorations(true).showTooltip(true).width(64).height(64).build()), yes, no));
+    }
+
+    /** 「功能」页：末影箱 / 展示手上的物品 / 赠送手上的物品（按开关显示）。 */
+    private void showToolsPage(Player player) {
+        List<ActionButton> actions = new ArrayList<>();
+        if (cfg.enderChestEnable) {
+            actions.add(dialogButton(cfg.itemEnderChest, NamedTextColor.DARK_PURPLE,
+                    Component.text("打开自己的末影箱"), this::openEnderChest));
+        }
+        actions.add(dialogButton(cfg.itemShowItem, NamedTextColor.YELLOW,
+                Component.text("把手上的物品展示给全服"), this::showHeldItem));
+        if (cfg.giftEnable) {
+            actions.add(dialogButton(cfg.itemGift, NamedTextColor.YELLOW,
+                    Component.text("把手上的整组物品送给在线的玩家，对方不用确认"),
+                    p -> showDialogPlayerList(p, 1, ListMode.GIFT)));
+        }
+        player.showDialog(dialogPage(Component.text(D_TOOLS, NamedTextColor.YELLOW), List.of(), actions, dialogBackRoot()));
+    }
+
+    /** 「福利」页：开了的免费福利 + 铁砧。按钮与悬停同聊天版（发的是什么不剧透）。 */
+    private void showWelfarePage(Player player) {
+        List<ActionButton> actions = new ArrayList<>();
+        for (Welfare w : Welfare.values()) {
+            if (welfareEnabled(w)) {
+                actions.add(dialogButton(w.label, NamedTextColor.GREEN, Component.text(w.hover), p -> giveWelfare(p, w)));
+            }
+        }
+        if (cfg.anvilEnable) {
+            actions.add(dialogButton(cfg.itemAnvil, NamedTextColor.GREEN,
+                    Component.text("点击派送铁砧"), this::dropAnvil));
+        }
+        List<Component> body = actions.isEmpty()
+                ? List.of(Component.text("  " + D_NO_WELFARE, NamedTextColor.GRAY)) : List.of();
+        player.showDialog(dialogPage(Component.text(D_WELFARE, NamedTextColor.GREEN), body, actions, dialogBackRoot()));
+    }
+
+    /** 「我的好感」页：正文是聊天版最后一行那句，按钮是隐藏 / 公开开关；点一下重开本页。 */
+    private void showKarmaPage(Player player) {
+        Integer karma = plugin.karmaOf(player.getName());
+        boolean hidden = hiddenKarma.contains(player.getUniqueId());
+        Component value = karma == null
+                ? Component.text(plugin.connectedToAstrBot()
+                        ? "还没同步，连上 AstrBot 后会更新" : "未连接服务器无法查询", NamedTextColor.DARK_GRAY)
+                : Component.text(String.valueOf(karma), karmaColor(karma));
+        Component line = Component.text("你的好感：", NamedTextColor.GRAY).append(value);
+        ActionButton toggle = dialogButton(hidden ? "公开我的好感" : "隐藏我的好感", NamedTextColor.GRAY,
+                Component.text(hidden ? "点一下：别人在玩家列表里就能看到你的好感"
+                        : "点一下：别人在玩家列表里就看不到你的好感"),
+                p -> {
+                    toggleKarmaHidden(p);
+                    showKarmaPage(p);
+                });
+        player.showDialog(dialogPage(Component.text(D_KARMA, NamedTextColor.GRAY), List.of(line), List.of(toggle), dialogBackRoot()));
+    }
+
+    /** 弹窗页：标题 + 正文几行 + 按钮两列 + 底部一个退出按钮（「返回」或「关闭」）。队伍菜单（TeamFlow）也用。 */
+    Dialog dialogPage(Component title, List<Component> body, List<ActionButton> actions, ActionButton exit) {
+        return Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(title)
+                        .canCloseWithEscape(true)
+                        .pause(false)
+                        .body(body.stream().map(DialogBody::plainMessage).toList())
+                        .build())
+                .type(DialogType.multiAction(actions, exit, DIALOG_COLUMNS)));
+    }
+
+    /** 弹窗按钮（队伍菜单也用）：点了响一声、切到 global region 线程再做事（与聊天按钮同一套）；一次性、一小时内有效。 */
+    ActionButton dialogButton(String label, NamedTextColor color, Component tooltip, Consumer<Player> action) {
+        return dialogButton(Component.text(label, color), tooltip, action);
+    }
+
+    ActionButton dialogButton(Component label, Component tooltip, Consumer<Player> action) {
+        return ActionButton.builder(label)
+                .tooltip(tooltip)
+                .action(DialogAction.customClick((response, audience) -> {
+                    if (audience instanceof Player clicker) {
+                        playClick(clicker);
+                        Bukkit.getGlobalRegionScheduler().execute(plugin, () -> action.accept(clicker));
+                    }
+                }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofHours(1)).build()))
+                .build();
+    }
+
+    /** 弹窗底部「返回」：上一页是按玩家现开的，回服务端重开。 */
+    ActionButton dialogBack(Consumer<Player> back) {
+        return dialogBack(H_D_BACK, back);
+    }
+
+    /** 弹窗底部「返回」，悬停说明回哪一页（队伍菜单用）。 */
+    ActionButton dialogBack(String hover, Consumer<Player> back) {
+        return dialogButton(D_BACK, NamedTextColor.RED, Component.text(hover), back);
+    }
+
+    /** 弹窗确认框（confirmation）：标题 + 正文 + 左「是」右「否」两个按钮，没有底部退出按钮。 */
+    Dialog dialogConfirm(Component title, List<DialogBody> body, ActionButton yes, ActionButton no) {
+        return Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(title)
+                        .canCloseWithEscape(true)
+                        .pause(false)
+                        .body(body)
+                        .build())
+                .type(DialogType.confirmation(yes, no)));
+    }
+
+    /** 弹窗底部「返回」到根菜单：根菜单是注册过的静态对话框，客户端本地跳转（show_dialog），不过服务端。 */
+    static ActionButton dialogBackRoot() {
+        return ActionButton.builder(Component.text(D_BACK, NamedTextColor.RED))
+                .tooltip(Component.text(H_D_BACK_ROOT))
+                .action(DialogAction.staticAction(ClickEvent.showDialog(rootDialog())))
+                .build();
+    }
+
+    private static Dialog rootDialog() {
+        return RegistryAccess.registryAccess().getRegistry(RegistryKey.DIALOG).get(DialogMenu.ROOT_ID);
+    }
+
+    /**
+     * 发传送请求（聊天菜单的「传送到玩家」和弹窗菜单共用）：记下、告诉双方；对方在聊天里点「同意」才真的传。
+     * 同一对人再发一次就刷新计时，过期的顺手清。冷却在这里查（发请求就算一次动作）。
+     * 返回 false = 对方已不在线（调用方决定要不要重开名单）。
+     */
+    private boolean requestTeleport(Player player, String targetName, ListMode mode) {
+        Player target = Bukkit.getPlayerExact(targetName);
+        if (target == null || !target.isOnline()) {
+            sendFail(player, Component.text(targetName + " 已不在线。", NamedTextColor.RED));
+            return false;
+        }
+        if (target.getUniqueId().equals(player.getUniqueId())) {
+            return true;
+        }
+        if (!cooldownOk(player)) {
+            sendFail(player, Component.text("传送太频繁，请稍候。", NamedTextColor.RED));
+            return true;
+        }
+        sweepTpRequests();
+        tpRequests.computeIfAbsent(player.getUniqueId(), k -> new HashMap<>())
+                .put(target.getUniqueId(), new TpRequest(player.getUniqueId(), player.getName(), mode,
+                        System.currentTimeMillis()));
+        player.sendMessage(Component.text("已向 " + targetName + " "
+                + (mode == ListMode.TPA ? TP_TPA_SENT : TP_TPAHERE_SENT), NamedTextColor.GRAY));
+        final UUID fromId = player.getUniqueId();
+        final String from = player.getName();
+        target.sendMessage(Component.text(from, NamedTextColor.GREEN)
+                .append(Component.text(mode == ListMode.TPA ? TP_TPA_ASK : TP_TPAHERE_ASK, NamedTextColor.GRAY)));
+        target.sendMessage(Component.text()
+                .append(Component.text(" "))
+                .append(menuButton(TP_YES, NamedTextColor.GREEN, Component.text(mode == ListMode.TPA
+                        ? from + TP_TPA_YES : TP_TPAHERE_YES + from + TP_TPAHERE_YES_TAIL),
+                        p -> answerTeleport(p, fromId, true)))
+                .append(Component.text("  "))
+                .append(menuButton(TP_DECLINE, NamedTextColor.GRAY, Component.text(TP_NO),
+                        p -> answerTeleport(p, fromId, false)))
+                .build());
+        return true;
+    }
+
+    /** 对方点了「同意 / 拒绝」（聊天按钮，闭包里带着请求者 UUID）。 */
+    private void answerTeleport(Player target, UUID fromId, boolean accept) {
+        sweepTpRequests();
+        Map<UUID, TpRequest> mine = tpRequests.get(fromId);
+        TpRequest req = mine == null ? null : mine.remove(target.getUniqueId());
+        if (req == null) {
+            sendFail(target, Component.text(TP_EXPIRED, NamedTextColor.RED));
+            return;
+        }
+        Player from = Bukkit.getPlayer(fromId);
+        if (!accept) {
+            target.sendMessage(Component.text(TP_DECLINED, NamedTextColor.GRAY));
+            if (from != null && from.isOnline()) {
+                from.sendMessage(Component.text(target.getName() + TP_DECLINE_NOTICE, NamedTextColor.GRAY));
+            }
+            return;
+        }
+        if (from == null || !from.isOnline()) {
+            sendFail(target, Component.text(req.fromName() + " 已不在线。", NamedTextColor.RED));
+            return;
+        }
+        Player mover = req.mode() == ListMode.TPA ? from : target;
+        Player dest = req.mode() == ListMode.TPA ? target : from;
+        target.sendMessage(Component.text(TP_ACCEPTED, NamedTextColor.GREEN));
+        from.sendMessage(Component.text(target.getName() + TP_ACCEPT_NOTICE, NamedTextColor.GREEN));
+        teleportAndAnnounce(mover, dest.getLocation(), Component.text()
+                .append(Component.text(mover.getName(), NamedTextColor.AQUA))
+                .append(Component.text(" 已传送到 ", NamedTextColor.YELLOW))
+                .append(Component.text(dest.getName(), NamedTextColor.AQUA))
+                .build());
+    }
+
+    /** 清掉过期的传送请求（对方一直没点的那些）。 */
+    private void sweepTpRequests() {
+        long now = System.currentTimeMillis();
+        tpRequests.values().forEach(m -> m.values().removeIf(r -> now - r.at() > TP_REQUEST_TTL_MS));
+        tpRequests.values().removeIf(Map::isEmpty);
+    }
+
+    /** 玩家退出时清冷却记录和传送请求。 */
     void onQuit(Player player) {
         lastAction.remove(player.getUniqueId());
+        tpRequests.remove(player.getUniqueId());
     }
 
     /** 插件停用时清空。 */
@@ -1154,5 +1539,6 @@ final class MenuFlow {
         lastAction.clear();
         lastAnvil.clear();
         lastWelfare.clear();
+        tpRequests.clear();
     }
 }
