@@ -152,22 +152,24 @@ final class MenuFlow {
     /**
      * 「福利」页里的免费福利（整活，默认关）。按钮名和悬停文字就是玩家看到的全部：发的是什么不剧透，
      * 领到了自己看。三端的文案逐字相同。发的东西按用户给的 give 指令原文记在 {@link Give} 里，由游戏自己解析。
+     * 🔴 文本组件（custom_name / item_name / lore）一律写 SNBT 复合标签 {@code {text:"…",italic:false}}：现在的原版把字符串值当字面文本，
+     * {@code '{"text":…}'} 会原样显示成名字（2026-12-30 真机）。
      */
     enum Welfare {
         FOOD("免费食物", "点击领取免费食物",
                 new Give("""
-                        minecraft:fishing_rod[minecraft:item_model="minecraft:cooked_beef",minecraft:custom_name='{"text":"牛排","italic":false}',minecraft:lore=['{"text":"右键获取美味食物","italic":false,"color":"gray"}']]
+                        minecraft:fishing_rod[minecraft:item_model="minecraft:cooked_beef",minecraft:custom_name={text:"牛排",italic:false},minecraft:lore=[{text:"右键获取美味食物",italic:false,color:"gray"}]]
                         """, 1),
                 new Give("""
                         minecraft:rabbit_stew[food={nutrition:0,saturation:0.0,can_always_eat:true},consumable={consume_seconds:3.2,on_consume_effects:[{type:"minecraft:apply_effects",effects:[{id:"minecraft:hunger",duration:40,amplifier:255}]}]},max_stack_size=99]
                         """, 99)),
         BOW("免费弓", "点击领取免费弓",
                 new Give("""
-                        minecraft:flint_and_steel[minecraft:item_model="minecraft:bow",minecraft:custom_name='{"text":"引火弓","italic":false,"color":"gold"}',minecraft:lore=['{"text":"右键开火 · 小心走火","italic":false,"color":"red"}'],minecraft:max_damage=16]
+                        minecraft:flint_and_steel[minecraft:item_model="minecraft:bow",minecraft:custom_name={text:"引火弓",italic:false,color:"gold"},minecraft:lore=[{text:"右键开火 · 小心走火",italic:false,color:"red"}],minecraft:max_damage=16]
                         """, 1)),
         ARROW("免费箭矢", "点击领取免费箭矢",
                 new Give("""
-                        minecraft:snowball[minecraft:item_model="minecraft:arrow",minecraft:item_name='"箭"',minecraft:max_stack_size=65]
+                        minecraft:snowball[minecraft:item_model="minecraft:arrow",minecraft:item_name="箭",minecraft:max_stack_size=65]
                         """, 65)),
         WEAPON("免费武器", "点击领取免费武器",
                 new Give("""

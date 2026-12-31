@@ -2,6 +2,24 @@
 
 > 本文件用于 GitHub Release 的说明。格式参考 AstrBot 侧插件的 `CHANGELOG.md`。
 
+## v0.1.15
+
+NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
+（本轮三端同发：Paper 0.1.15 / Fabric 0.0.16 / NeoForge 0.0.14）
+
+### 修复
+
+- **三项免费福利的物品名字和说明显示成了组件原文**：原版现在把写在引号里的文本组件当成字面文本（不再是组件），这三项的 give 原文还是旧的字符串写法，名字和说明就显示成了带引号 / 花括号的原文。现在改成 SNBT 复合标签的写法，名字、颜色、说明都按本来的意思显示。第四项本来就是新写法，没受影响。
+- 已经领到的东西名字不会自动变（名字是生成时就定在物品上的）：重新领一份即可，或者用 `/item replace` 换掉手里的那份。
+
+### 配置
+
+- 没有新增配置项，已有的配置文件不用改。
+
+### 说明
+
+- 连接方式没变：`url` 留空就按 `host` / `port` 连，面板服只放行 443 时填 `wss://` 地址（见 README「连不上 AstrBot 时怎么排查」）。
+
 ## v0.1.14
 
 NetherLink 的 MC 端 **Paper / Purpur / Folia** 插件——配套 AstrBot 上的 NetherLink 插件使用。
